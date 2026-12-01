@@ -1,30 +1,6 @@
 # tai
 
-## Core Philosophy
-
-**Staged context.** The initial context is an outline: `go doc` declaration surfaces for focus packages, theory constants and code comments that state design intent, system prompts, task instructions, and file listings. The model fetches the detail it needs with `go-src` and `ingest` blocks, and each fetch arrives as user content in the next round, so a task advances over multiple rounds — component rounds, continue blocks, retries, and plan-driven rounds — until it is done. Pruning removes irrelevant files, simplification assigns package-level visibility, and token budgeting caps how much one round carries.
-
-The system still rejects dialogue-grown context: detail arrives through structured fetch blocks, never through accumulating conversation, so a run carries no conversational overhead and the outline stays cacheable. One generation also does far more than a tool call — the block protocol charges no round trip per block, so a single response may carry any number of blocks (changes, fetches, test runs, verification requests), and the outcomes arrive together in the next round. Batching keeps the total round count low.
-
-**Doc-first context with on-demand source.** Two poles bound the design space: full-source context misses no detail but is token-heavy and dilutes attention; agentic exploration via semantic search is cheap but misses details and never grasps the whole architecture. The system takes the middle path: focus packages enter the initial context as `go doc` documentation — the complete declaration surface — and the model pulls implementation source on demand with `go-src` blocks, targeted at symbols it can already see rather than found by search. No detail is unreachable; no token is spent on code the task never reads.
-
-**Prefix cache stability.** The system treats the LLM prefix cache as a first-class performance concern. Files are sorted in three tiers — non-root-module files first, root-module context files second, root-module focus files last — so that editing a focus file never shifts the position of any context file. Function declarations are globally sorted by name. Required schema fields are alphabetized. Context simplification uses a deterministic token budget derived from the focus package size, so context files are simplified to the same level for identical focus content across requests. When focus files change, all preceding content remains byte-identical and fully cacheable. Dynamic content — the current time, the memory profile, the user input, and the goal loop feedback — is placed at the end of its prompt so that static sections remain in the cached prefix.
-
-**Software as theory.** The codebase carries its design rationale in `Theory` constants — global string variables with descriptive names like `TheoryOfContextPhilosophy`, `TheoryOfInMemoryApply`, `TheoryOfPrefixCaching`. These constants document why decisions were made, not just what the code does. They evolve incrementally alongside the code. The theory is the project's primary competitive advantage: a deep, documented mental model that guides every change.
-
-**In-memory apply with filesystem consistency.** Change blocks are applied to an in-memory store during streaming, not directly to disk. If a change block fails — invalid target, malformed code — generation stops immediately and the in-memory store is discarded. Only after a generation succeeds are changes flushed to disk in a single batch. The disk is never left in a partially modified state by an interrupted round.
-
-**Background shell work.** A shell block may run a long command in the background (`op=background`) and collect it in a later round (`op=output&task=N`) or stop it (`op=kill&task=N`), so several long commands — a full build, a test suite — run concurrently while the model keeps working. Command output is bounded: beyond a cap a stream's overflow spills to a temporary file, and the context keeps a head-and-tail excerpt naming the file, so no single command floods the context or stalls the round that waits for it.
-
-**Security by isolation.** On Linux, the tool re-executes itself in a user namespace with read-only-everything filesystem hardening. Only the current working directory, Go toolchain directories, the user config directory, `/tmp`, and `/dev/shm` are writable. Shell block execution permits any program when no allowlist is configured; a configured `allowed_shell_commands` list narrows execution to the listed commands, matched as whole commands, and AST-level parsing filters common destructive patterns such as `rm -rf /` in every case. Focus files outside writable directories are marked read-only at collection time.
-
-## What It Is
-
-`tai` is a general-purpose AI tool. It sends context — files, user input, or arbitrary text — to an AI model and applies the model's output to your working tree. It supports multiple AI providers and runs in a sandboxed environment.
-
-The default command is auto-detected: inside a Go module it generates Go code via goal loops with the Go parts provider; outside one it generates changes for arbitrary text files. Subcommands cover interactive AI chat with persistent user profiles (`ai`), text-output tasks on any input (`next`), and boundary-delimited diff application (`patch`). Not all of these involve code.
-
-## Installation
+## Install
 
 ```
 go install github.com/reusee/tai/cmd/tai@latest
@@ -34,57 +10,178 @@ go install github.com/reusee/tai/cmd/tai@latest
 
 | Command | Description |
 |---------|-------------|
-| `tai` (default) | Auto-detected: Go code generation via goal loops inside a Go module, arbitrary text file generation otherwise |
-| `tai ai` | Start an interactive AI chat session with memory |
-| `tai next` | Answer a task from the assembled context (text output; no file changes) |
-| `tai patch` | Apply a boundary-delimited diff file to the working tree |
-| `tai ping` | Test whether a model is reachable and passes its protocol's capability test (text-protocol block emission, or System One function selection) |
+| `tai` | Default command. Inside a Go module it generates Go code; outside one it generates changes for arbitrary text files |
+| `tai ai` | Interactive chat session with a persistent per-model user profile |
+| `tai next` | Answer a task from the assembled context. Text output only; no file changes |
+| `tai patch` | Apply the change blocks in `.AI` to the working tree, without calling a model |
+| `tai ping` | Test whether a model is reachable and passes its protocol's capability test |
 | `tai record` | List, show, and analyze recorded interaction sessions |
 
-## Usage Examples
+Subcommands and flags may appear in any order. Every argument is either a flag, a subcommand name, a fixed-prompt word, or the argument of `chat`.
 
-Interactive AI chat with persistent user profiles:
+## Examples
+
+Chat with the model:
 
 ```
 tai ai -model gemini-pro
 ```
 
-Text-output task on arbitrary input:
+Ask a question about a file:
 
 ```
-tai next -model gemini-pro chat "explain the difference between TCP and UDP"
+tai next -model gemini-pro -file main.go chat "explain the nil pointer dereference in the init function"
 ```
 
-Generate code from a focus file:
+Modify code with the default command:
 
 ```
 tai -model gemini-pro -file internal/handler.go -file internal/handler_test.go \
     chat "add input validation to the CreateUser handler"
 ```
 
-Interactive AI session with memory and shell blocks:
+Interactive session with shell access:
 
 ```
 tai ai -model gemini-pro -shell
 ```
 
-Text-output task execution:
+Pipe input instead of quoting it:
 
 ```
-tai next -file main.go chat "explain the nil pointer dereference in the init function"
+git diff | tai next -stdin -model gemini-pro chat "review this patch"
 ```
 
-### Terminal UI
+Generate changes without applying them, review them, then apply:
 
-Every command runs in a terminal UI by default when stdout is a terminal: a Tree tab for the run's session tree (the pipeline yields the full tree after every recorded occurrence, so the tab renders — and projects — the same tree the pipeline writes), an Output tab for model output, and a Logs tab for log records. The Tree tab starts expanded and focused; the Output and Logs tabs stay collapsed until their first content arrives. Hovering a collapse/expand marker — a Tree node's fold glyph or an Output section's fold glyph — renders it reversed. When stdout is redirected to another program or a file (for example `tai next | tee .AI`), the default is plain command-line output: the TUI discards stdout, so a piped consumer would receive nothing. The `-tui` flag forces the TUI explicitly; the `-cli` flag switches to plain command-line output.
+```
+tai -no-apply -model gemini-pro chat "add input validation to the CreateUser handler" > .AI
+tai patch
+```
+
+Test a model:
+
+```
+tai ping -model gemini-pro
+```
+
+Record sessions, then review them:
+
+```
+tai -record -model gemini-pro chat "fix the failing test"
+tai record
+tai record -session 3
+tai record -analyze -session 3
+```
+
+## Chat messages and fixed prompts
+
+| Argument | Description |
+|----------|-------------|
+| `chat <text>` | Append one chat message. Quote the text; only one argument is consumed |
+| `-stdin` | Append the content of standard input as a chat message. Nothing is read when standard input is a terminal |
+| `clean` | Append the code cleanup prompt |
+| `align` | Append the theory-versus-implementation alignment check prompt |
+| `distill` | Append the theory distillation prompt |
+| `fix` | Append the bug-finding and fixing prompt |
+
+The fixed-prompt words take no argument and may be combined with `chat` in any order.
+
+## Flags
+
+### Model selection
+
+| Flag | Description |
+|------|-------------|
+| `-model <name>` | Model used for generation |
+| `-fast-model <name>` | Model used for summarization and lightweight tasks |
+| `-handoff-model <name>` | Model used for handoff. Falls back to the fast model, then the default model |
+| `-decision-model <name>` | Model that judges the session task: whether it is a programming task and whether it is read-only |
+| `-review-model <name>` | Model that a goal review loop runs on. Repeat the flag to list several; they run in rotation |
+| `-effort <level>` | Reasoning effort level, for example `low`, `medium`, `high` |
+| `-temperature <float>` | Generation temperature, for example `0.0` to `2.0` |
+| `-max-init-tokens <n>` | Cap on the initial input token budget. A generator's own `max_init_tokens` takes precedence |
+| `-confidential` | Accept only generators whose configuration sets `zero_data_retention: true` |
+| `-azure-endpoint <url>`, `-azure-api-version <version>` | Azure OpenAI endpoint and API version |
+| `-openrouter-endpoint <url>` | OpenRouter API endpoint |
+
+A model name is one of: a generator name or alias from your configuration, a variant path such as `parent/child`, the built-in shortcut `flash` (alias `gemini-flash`) or `gemini` (aliases `pro`, `gemini-pro`), or the Ollama shorthand `ollama:<model>`.
+
+### Output
+
+| Flag | Description |
+|------|-------------|
+| `-thoughts` / `-no-thoughts` | Show or hide model reasoning thoughts |
+| `-summarize-thoughts` / `-st` | Replace accumulated reasoning thoughts with periodic summaries |
+| `-summary-language <lang>` | Language of summary block items, for example `zh` or `en` |
+| `-thoughts-summarize-language <lang>` | Language of thought summaries |
+| `-tui` | Force the terminal UI |
+| `-cli` | Use the plain command-line output and disable the terminal UI |
+| `-help`, `--help`, `-h` | Print the available flags |
+
+### Behavior
+
+| Flag | Description |
+|------|-------------|
+| `-apply` / `-no-apply` | Apply change blocks to the working tree during generation. On by default |
+| `-shell` / `-no-shell` | Enable shell command execution |
+| `-no-memory` / `-no-mem` | Disable user profile memory persistence (`ai` command) |
+| `-record` / `-no-record` | Record interaction sessions for later analysis |
+| `-repl` | Start the Starlark debug REPL instead of a generation run (Go module default command) |
+
+### Context
+
+| Flag | Description |
+|------|-------------|
+| `-file <path-or-glob>` | Add a file to the context |
+| `-match <regex>` / `-include` | Include files whose path matches the regular expression |
+| `-ignore <pattern>` / `-skip` / `-exclude` | Exclude a file or pattern from the context |
+| `-focus <text>` | Add a focus directive to the prompt |
+| `-pdf` | Include PDF files in the context |
+
+### Go projects
+
+| Flag | Description |
+|------|-------------|
+| `-pkg <pattern>` / `-load` | Add a package loading pattern. The first explicit pattern replaces the default `./...`; later patterns accumulate |
+| `-ctx <pattern>` / `-dep` | Add a package to the context. The default visibility rules decide how much of it appears |
+| `-doc <package-path>` | Add the documentation of a package to the context |
+| `-all-src` | Include the full source of focus packages, tests included, instead of documentation |
+| `-no-tests` | Leave test files out of the context |
+| `-load-dir <dir>` | Root directory for loading Go packages. Defaults to the working directory |
+| `-show-token-counts` | Print the token count of each included file |
+
+### record subcommand
+
+| Flag | Description |
+|------|-------------|
+| `-session <id>` | Show one session's transcript. With `-analyze`, analyze that session instead |
+| `-analyze` | Send the session transcript to the model and print an improvement analysis. Without `-session`, the most recent session is analyzed |
+| `-limit <n>` | Number of sessions the plain listing prints. Defaults to 10; `0` or a negative value lists every session |
+
+A session is recorded only when the recorded run enables recording with `-record`. The `record` subcommand reads the session database without it.
+
+In a terminal, `tai record` and `tai record -session <id>` open the record browser instead of printing text. The browser lists every record, opens one to browse its session tree, and searches keywords with `/`. `tai record -analyze` keeps the generation UI, because the analysis streams model output.
+
+### Logging and diagnostics
+
+| Flag | Description |
+|------|-------------|
+| `-log-debug`, `-log-info`, `-log-warn`, `-log-error` | Set the log level. The default is `info` |
+| `-proxy <url>` | Proxy for network requests, for example `socks5://127.0.0.1:1080` |
+| `-debug-gotools` | Debug logging for the Go tools module |
+| `-debug-anytexts` | Debug logging for the text-file module |
+| `-debug-codes` | Debug logging for the pipeline module |
+| `-debug-gemini`, `-debug-openai` | Debug logging for one provider |
+| `-tap-openai` | Open a Starlark REPL tap for the OpenAI provider |
+
 ## Configuration
 
-Configuration is loaded from CUE files (`tai.cue` or `.tai.cue`) in the working directory, at the root of the Go module (when the working directory is inside a Go module), in the user config directory, and in `/etc`. Command-line flags override config file values.
-
-Example `tai.cue`:
+`tai` reads CUE configuration from `tai.cue` or `.tai.cue` in the working directory, at the root of the Go module, in the user config directory, and in `/etc`. Command-line flags override configuration values. For a single value the most local file wins; list values merge additively across files.
 
 ```cue
 model: "gemini-pro"
+
 generators: [
     {
         name:  "gemini"
@@ -99,110 +196,178 @@ generators: [
 ]
 ```
 
-Additional configuration keys include `allowed_shell_commands`, a string or a list of strings naming the shell commands the model may execute:
+Each generator entry has a `name`, which is the value you pass to `-model`, a `type`, which selects the provider, and provider settings. Provider families: `gemini`, `openai`, `deepseek`, `huoshan`, `baidu`, `tencent`, `aliyun`, `zhipu`, `vercel`, `nvidia`, `azure`, `bedrock`, `openrouter`, `ollama`, `opencode-go`, `systemone`, `decisions`.
+
+Fields of a generator entry:
+
+| Field | Description |
+|-------|-------------|
+| `type` | Provider family |
+| `model` | Provider model name |
+| `base_url` | API endpoint |
+| `api_key` | API key for this generator |
+| `family` | Model family name without version information |
+| `max_tokens` | Context window size |
+| `max_generate_tokens` | Maximum number of generated tokens |
+| `max_thinking_tokens` | Maximum number of reasoning tokens |
+| `max_init_tokens` | Initial input token budget for this generator; overrides the global value |
+| `temperature` | Output randomness |
+| `reasoning_effort` | Reasoning effort level |
+| `service_tier` | Provider service tier |
+| `aliases` | Alternative names for the generator |
+| `variants` | Nested entries that inherit this entry's fields and are selected by their own `name` |
+| `redirect` | Continue resolution at another path. A relative path appends to the current path; a path starting with `/` resolves from the root |
+| `random_redirect` | Like `redirect`, but picks one entry of the list at random; use it to balance load across endpoints |
+| `provider` | Routing preferences forwarded to OpenRouter, such as `order`, `only`, `ignore`, and `max_price` |
+| `disable_search` | Disable the provider's search capability |
+| `disable_tools` | Disable tool declarations for this generator |
+| `preserved_thinking` | Send reasoning thoughts back to the model in later requests |
+| `zero_data_retention` | Declare that the provider retains no input or output data; required in confidential mode |
+| `no_proxy` | Bypass the proxy for this generator |
+| `is_azure`, `api_version` | Azure request formatting and API version |
+| `is_open_router` | OpenRouter request formatting |
+| `extra_arguments` | Provider-specific parameters |
+
+A nested entry carries its own `name` and inherits every field it does not set, so a family shares the endpoint and key while each variant sets only its model:
+
+```cue
+generators: [
+    {
+        name:    "claude"
+        type:    "openrouter"
+        api_key: "..."
+        variants: [
+            {name: "sonnet", model: "anthropic/claude-sonnet-4"},
+            {name: "opus",   model: "anthropic/claude-opus-4"},
+        ]
+    },
+]
+```
+
+### API keys
+
+API keys are configuration and environment only; they are not command-line flags.
+
+| Configuration key | Environment variable |
+|-------------------|----------------------|
+| `google_api_key` | `GOOGLE_API_KEY` |
+| `deepseek_api_key` | `DEEPSEEK_API_KEY` |
+| `huoshan_api_key` | `HUOSHAN_API_KEY` |
+| `baidu_api_key` | `BAIDU_API_KEY` |
+| `tencent_api_key` | `TENCENT_API_KEY` |
+| `aliyun_api_key` | `ALIYUN_API_KEY` |
+| `zhipu_api_key` | `ZHIPU_API_KEY` |
+| `vercel_api_key` | `VERCEL_API_KEY` |
+| `nvidia_api_key` | `NVIDIA_API_KEY` |
+| `azure_api_key` | `AZURE_API_KEY` |
+| `aws_bedrock_api_key` | `AWS_BEDROCK_API_KEY` |
+| `open_router_api_key`, `openrouter_api_key` | `OPEN_ROUTER_API_KEY`, `OPENROUTER_API_KEY` |
+| `opencode_go_api_key` | `OPENCODE_GO_API_KEY` |
+
+The `systemone` provider takes its key from the `TYPESAFE_API_KEY` environment variable.
+
+### Common configuration keys
+
+```cue
+model: "gemini-pro"
+max_init_tokens: 128000
+temperature: 0.7
+effort: "high"
+apply: true
+shell: false
+thoughts: true
+summarize_thoughts: false
+summary_language: "zh"
+log_level: "info"
+no_memory: false
+extra_system_prompt: "Answer in Chinese."
+family_extra_system_prompt: {"gemini": "Answer concisely."}
+ignore: ["vendor/", "*.pb.go"]
+files: ["internal/handler.go"]
+focus: ["error handling"]
+match_patterns: ["internal/.*\\.go"]
+record: true
+confidential_mode: false
+review_models: ["gemini-pro"]
+proxy_addr: "socks5://127.0.0.1:1080"
+
+go: {
+    load_dir: "."
+    load_patterns: ["./..."]
+    context_patterns: ["github.com/reusee/tai/pipeline"]
+    doc_patterns: ["github.com/reusee/dscope"]
+    hidden: ["github.com/example/internal/..."]
+    no_tests: false
+    all_src: false
+    show_token_counts: false
+    envs: ["GOFLAGS=-mod=mod"]
+    extra_system_prompt: "Prefer table-driven tests."
+    family_extra_system_prompt: {"gemini": "Use table-driven tests."}
+}
+```
+
+A model selection can be overridden for one command under `cmd_ai`, the configuration name of the `ai` command:
+
+```cue
+cmd_ai: {
+    model: "gemini-pro"
+    fast_model: "flash"
+}
+```
+
+### Shell command allowlist
+
+`allowed_shell_commands` names the shell commands the model may run. Listing commands enables shell execution by itself and restricts execution to the listed commands, each matched as a whole:
 
 ```cue
 allowed_shell_commands: ["git status", "go test ./...", "ls -la"]
 ```
 
-A configured list enables shell block execution by itself — the user who lists the commands has already decided to let the model run them — and restricts execution to the listed commands, each matched as a whole. An empty list leaves the `-shell` flag in charge.
-## Supported Providers
+An empty list leaves the `-shell` flag in charge.
 
-Gemini, OpenAI, DeepSeek, Volcano Engine (Huoshan), Baidu, Tencent, Alibaba Cloud, Zhipu, Vercel, NVIDIA, Azure OpenAI, AWS Bedrock, OpenRouter, Ollama, OpenCodeGo, System One (TypeSafe).
+### Terminal UI colors
 
-## Key Flags
+Colors accept a W3C color name such as `red` or a hex value such as `#ff0000`. An empty background paints no background; an empty foreground keeps the built-in default.
 
-| Flag | Description |
-|------|-------------|
-| `-model` | Set the model name |
-| `-fast-model` | Set the fast model for summarization |
-| `-decision-model` | Set the model that judges the session's task: whether it is a programming task and whether it is a read-only task |
-| `-file` | Add a file to the context |
-| `-doc` | Add a package whose documentation (go doc -all -cmd) is included in the context |
-| `-all-src` | Include full source of focus packages, including tests, in the context, and raise the visibility ceiling of context packages to full content |
-| `-max-init-tokens` | Cap the initial input token budget; a generator's own `max_init_tokens` takes precedence over it |
-| `-shell` | Enable shell block execution |
-| `-stdin` | Add standard input content to the chat messages |
-| `clean` | Add the code cleanup prompt to the chat messages |
-| `fix` | Add the bug-finding and fixing prompt to the chat messages |
-| `-apply` / `-no-apply` | Control whether change blocks are applied |
-| `-no-memory` | Disable user profile memory persistence |
-| `-record` | Record interaction sessions for self-improvement analysis |
-| `-thoughts` / `-no-thoughts` | Control reasoning thought visibility |
-| `-summarize-thoughts` | Enable periodic summarization of thoughts |
-| `-summary-language` | Set the output language for summary blocks |
-| `-confidential` | Restrict model selection to zero-data-retention models |
-| `-pkg` / `-load` | Add a Go package loading pattern (focus packages) |
-| `-ctx` / `-dep` | Add a package to the context; the default visibility rules decide how much of it appears |
-| `-match` | Match files by regex pattern for inclusion |
-| `-tui` | Force the terminal UI (the default when stdout is a terminal; a redirected stdout defaults to CLI) |
-| `-cli` | Use the plain command-line interface, disabling the TUI |
-
-## Architecture
-
-### Packages
-
-| Package | Responsibility |
-|---------|----------------|
-| `cmd/tai` | Command definitions and entry point |
-| `generators` | AI model abstraction (Gemini, OpenAI-compatible) |
-| `pipeline` | Generation loop, generation pipeline, and state layers |
-| `gotools` | Go-specific parts provider, simplification, and the Go block kinds (go-test, go-src) |
-| `anytexts` | General-purpose text file parts provider |
-| `changes` | Change block parsing and application |
-| `blocks` | Heredoc block format parsing |
-| `components` | Component mechanism for block processing |
-| `tree` | Immutable session tree (path-copying writes) |
-| `configs` | CUE configuration loading |
-| `flags` | Command-line flag parsing |
-| `security` | Container isolation and shell security |
-| `pathutil` | Path safety utilities |
-| `nets` | HTTP client and proxy support |
-| `logs` | Structured logging |
-| `debugs` | Debug tap (Starlark REPL) |
-| `memories` | Per-model user profile persistence |
-| `selfprompts` | Model-maintained system prompt (self-prompt blocks) |
-| `records` | Interaction recording and self-improvement analysis |
-
-### Block Format
-
-The model emits structured output as heredoc-delimited blocks. Each block has a kind (the URI scheme), optional parameters (the query after `?`), and a body; parameter values percent-encode every character outside `A-Z a-z 0-9 - . _ ~`:
-
-```
-《貞觀 change:?op=MODIFY&target=Foo&file-path=main.go
-func Foo() {
-    // modified code
+```cue
+tui: {
+    tab_unfocused_bg: "#1a1a1a"
+    tab_focused_bg: "#333333"
+    label_fg: "white"
+    focus_label_fg: "#00ff00"
+    unseen_dot_color: "#d23b3b"
+    input_focused_fg: "white"
+    input_unfocused_fg: "gray"
+    tree_colors: [
+        {type: "event::usage", color: "blue"},
+        {type: "error", color: "red"},
+        {author: "user", color: "yellow"},
+    ]
 }
-貞觀
 ```
 
-Block kinds: `change`, `shell`, `go-test`, `go-src`, `continue`, `summary`, `ingest`, `memory`, `self-prompt`, `done`, `new-plan`, `response`, `plan-op`.
+A `tree_colors` rule colors the Tree tab's node lines. Every non-empty field of a rule must match the node: `author` matches the node's author, and `type` matches the node's full structured type such as `event::usage` or its name segment such as `usage`. Rules are tried in order, and no match keeps the default foreground.
 
-### Session Tree
+## Terminal UI
 
-Every operation of a run — user input, model response, summary, blocks, block results, errors, round feedback, and idle input — is expressed as a write to one immutable session tree (the `tree` package). Writes use path copying: a write copies only its path to the root, so untouched subtrees are shared by pointer, and the tree never joins the generation state chain. After a successful attempt the loop writes the response node, one summary node per summary body, and one validated batch of block nodes; each block's execution result hangs under it as a block-result child. A block header may carry an optional `parent` parameter; the `new-plan` and `response` block kinds must carry both `parent` and `name`. Node names are validated by the program: a duplicate name or an unknown parent discards the whole block batch and is fed back as a System note. A plan is revised by aborting the old plan node (an abort child records who and why) and writing a new one, never by mutation. The loop's own bookkeeping — generator specs, finish reasons, token usage, truncations, retries, handoffs, completions, continuations, thought summaries, and the terminal error — joins the same tree as event nodes, and the goal runner's verdicts as goal structure nodes, and every event write yields the full tree to the consumer, so a display front-end renders the same tree the pipeline writes. Every round-triggering feedback closes with the session tree outline, so the model sees the session's structure. Change blocks carry no `parent` or `name` header — they are recorded post hoc with auto names — and are the one exception.
+When stdout is a terminal, every generation command runs in a terminal UI. The Tree tab shows the session tree, the Output tab shows model output, the Logs tab shows log records, and the Plan tab appears while the current loop carries a plan.
 
-### Context Pipeline
+| Key | Action |
+|-----|--------|
+| `1`, `2`, `3`, `4` | Toggle the tab at that position in the layout |
+| `Tab` | Focus the next expanded tab |
+| `s` | Switch between side-by-side and stacked layout |
+| `v` | Cycle the Tree tab's projection |
+| `c` | Collapse the focused tab's nodes, or the Output tab's sections |
+| `[`, `]` | Jump to the previous or next output section |
+| `↑`, `↓`, `PageUp`, `PageDown`, `Home`, `End` | Scroll the focused tab |
+| `Enter` | Toggle the last expandable tree node |
+| `m` | Turn mouse reporting on or off |
+| `?` | Show or hide the key help |
+| `q`, `Ctrl-C` | Quit; press a second time to confirm |
 
-1. Go packages are loaded via `go/packages` with lightweight modes (no type checking)
-2. Files are sorted by module → package → distance → path for cache stability
-3. Focus packages are included as `go doc -all -cmd -u` documentation with their test-function names and source file names; implementation source is fetched on demand via go-src blocks. Non-Go focus files (embed, markdown) are listed by name in the package's file list and fetched on demand via `ingest` blocks; markdown files at the module root are listed in a separate part. Files explicitly requested via `-file` are appended at full content last. With `-all-src`, focus packages are included as full source code, including tests, instead of documentation
-4. Context packages are assigned a package-level visibility (invisible, short documentation, or package documentation) to fit a dynamic token budget derived from the focus documentation size: focusTokens / 4, rounded to the nearest 32K multiple, floored at 32K. The documentation level is the default ceiling: the initial context carries no Go source at all. No flag raises a package into source: a package named via `-ctx` or `-dep` is included and then follows the same default rules. Full content — test files, non-Go files, embed files — is reached only under the explicit `-all-src` opt-in
-5. Extra files from `-file` patterns are appended after focus files
+In `ai` and `next`, the bottom row of the Output tab is the chat input. Click the row to focus the input, type, and press `Enter` to submit while the model waits. `Esc` or `Ctrl-C` releases the keyboard without closing the session, and a click on the submit glyph at the input's right end sends the typed line.
 
-### Generation Loop
+The record browser uses a single tab and the same scroll, `v`, `c`, `?`, and `q` keys. `Enter` opens the selected record. `/` opens a keyword bar, whose `Enter` runs the search; `Esc` closes the bar or steps back one view level, and `r` reloads the record list.
 
-Each generation wraps the state with a `ParserState` that collects blocks during streaming. After the generation, components process collected blocks. If a component produces parts or modifies state, a new generation starts. When no component triggers, the loop ends (or prompts for input in interactive mode). The plan tree is always available: the model decides whether to plan — a simple task is done directly; a non-simple task is decomposed into `plan-op` entries and the program feeds the next pending plan entry as each round's feedback. Continue blocks remain the model's way of prompting the next round's user input.
-Block kinds that are not available in a session are announced as disabled in the system prompt (for example shell blocks without `-shell`, or the pipeline block kinds in `tai ai`), so the model does not emit blocks that would be silently ignored.
-
-### State Immutability
-
-All state implementations are immutable. `AppendContent` and `Flush` return new state instances. This enables snapshot-based retry: a failed generation attempt does not corrupt the pre-generation state.
-
-## Development
-
-```
-git clone https://github.com/reusee/tai.git
-cd tai
-go test ./...
-```
+When stdout is redirected to another program or a file, for example `tai next | tee .AI`, the default is plain command-line output, because the UI would write to the terminal and a piped consumer would receive nothing. Use `-tui` to force the terminal UI and `-cli` to force plain output.
