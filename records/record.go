@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS tree_ops (
     content TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tree_ops_session ON tree_ops(session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_tree_ops_user ON tree_ops(type, author, session_id, seq);
 `
 
 // Recorder provider: opens the session tree database and returns a

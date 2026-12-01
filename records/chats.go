@@ -21,6 +21,19 @@ const (
 	sessionChatPreviewRunes = 40
 )
 
+// sessionChatsSQL reads the user inputs the record list previews. The
+// predicate runs against idx_tree_ops_user, so the list never scans the
+// operation stream: every row holds a session's recorded content, and a
+// full scan made the record subcommand's start wait on the whole database.
+// The index also yields the matches in preview order, so the ordering needs
+// no temporary b-tree. See TheoryOfSessionBrowsing.
+const sessionChatsSQL = `
+SELECT o.session_id, o.content
+FROM tree_ops o
+JOIN (SELECT id FROM sessions ORDER BY id DESC LIMIT ?) s ON s.id = o.session_id
+WHERE o.type = ? AND o.author = ?
+ORDER BY o.session_id, o.seq`
+
 // attachSessionChats fills the sessions' chat previews from their recorded
 // user inputs: the user-authored message::user nodes of the same session
 // page the list carries. See TheoryOfSessionBrowsing.
@@ -28,12 +41,8 @@ func attachSessionChats(recorder *Recorder, infos []SessionInfo, limit int) erro
 	if len(infos) == 0 {
 		return nil
 	}
-	rows, err := recorder.db.Query(`
-SELECT o.session_id, o.content
-FROM tree_ops o
-JOIN (SELECT id FROM sessions ORDER BY id DESC LIMIT ?) s ON s.id = o.session_id
-WHERE o.type = ? AND o.author = ?
-ORDER BY o.session_id, o.seq`,
+	rows, err := recorder.db.Query(
+		sessionChatsSQL,
 		limit, string(tree.TypeUser), string(tree.AuthorUser),
 	)
 	if err != nil {

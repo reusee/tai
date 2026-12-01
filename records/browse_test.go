@@ -189,6 +189,60 @@ func TestSessionChatPreview(t *testing.T) {
 	}
 }
 
+// TestListQueriesUseIndexes protects the record list's start time: neither
+// list read scans the operation stream. Every recorded row carries a
+// session's full content, so a scan made the record subcommand wait on the
+// database's size instead of on the rows the list shows. See
+// TheoryOfSessionBrowsing.
+func TestListQueriesUseIndexes(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+		args  []any
+		index string
+	}{
+		{
+			name:  "session page count",
+			query: sessionPageSQL,
+			args:  []any{0},
+			index: "idx_tree_ops_session",
+		},
+		{
+			name:  "chat preview",
+			query: sessionChatsSQL,
+			args:  []any{0, string(tree.TypeUser), string(tree.AuthorUser)},
+			index: "idx_tree_ops_user",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withRecorder(t, true, func(recorder *Recorder) {
+				rows, err := recorder.db.Query("EXPLAIN QUERY PLAN "+c.query, c.args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var plan strings.Builder
+				for rows.Next() {
+					var id, parent, notUsed int
+					var detail string
+					if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+						t.Fatal(err)
+					}
+					plan.WriteString(detail)
+					plan.WriteString("\n")
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(plan.String(), c.index) {
+					t.Fatalf("the list read must use %s, got:\n%s", c.index, plan.String())
+				}
+			})
+		})
+	}
+}
+
 func TestChatInputLineSkipsBlankLinesAfterFence(t *testing.T) {
 	content := "``` begin of user input\n\n  \nactual task\n``` end of user input\n"
 	if got := chatInputLine(content); got != "actual task" {

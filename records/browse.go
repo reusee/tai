@@ -23,6 +23,12 @@ Session browsing theory:
   one bounded line each, the fenced chat input the ai command wraps
   taking precedence over the node's first line, and the preview joins
   the first inputs with an ellipsis for the ones it leaves out.
+- The list stays cheap as the database grows: no read scans the operation
+  stream. The session page carries one indexed operation count per
+  session, and the preview reads the user inputs of the listed sessions
+  through the user-input index. A scan would make the browse start wait
+  on the database's size, because each recorded row carries a session's
+  full content.
 - SearchRecordNodes extends the same data view across every recorded
   session: it answers a keyword with the nodes whose content or metadata
   matches, each naming its session and node, so a browser opens the
@@ -38,8 +44,22 @@ Session browsing theory:
   reason (cmd/tai.TheoryOfRecordOpenFailure).
 `
 
+// sessionPageSQL reads the record list's session page: the session rows
+// with their operation counts. The count is one index range per session,
+// so the page never aggregates the whole operation stream. See
+// TheoryOfSessionBrowsing.
+const sessionPageSQL = `
+SELECT s.id, s.command, s.command_line, s.start_time, COALESCE(s.end_time, ''), s.status, COALESCE(s.error, ''),
+    (SELECT COUNT(*) FROM tree_ops o WHERE o.session_id = s.id)
+FROM sessions s
+ORDER BY s.id DESC
+LIMIT ?`
+
 // sessionInfos reads the recorded sessions, most recent first, with each
-// session's chat preview; a non-positive limit reads every session. See
+// session's operation count and chat preview; a non-positive limit reads
+// every session. Both reads are index bounded: the count comes from the
+// per-session operation index and the preview from the user-input index,
+// so a browse start never scans the operation stream. See
 // TheoryOfSessionBrowsing.
 func sessionInfos(recorder *Recorder, limit int) ([]SessionInfo, error) {
 	if recorder == nil || recorder.db == nil {
@@ -48,13 +68,7 @@ func sessionInfos(recorder *Recorder, limit int) ([]SessionInfo, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := recorder.db.Query(`
-SELECT s.id, s.command, s.command_line, s.start_time, COALESCE(s.end_time, ''), s.status, COALESCE(s.error, ''), COUNT(o.id)
-FROM sessions s
-LEFT JOIN tree_ops o ON o.session_id = s.id
-GROUP BY s.id
-ORDER BY s.id DESC
-LIMIT ?`, limit)
+	rows, err := recorder.db.Query(sessionPageSQL, limit)
 	if err != nil {
 		return nil, err
 	}
