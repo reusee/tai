@@ -51,11 +51,13 @@ func listRowIndex(box taiui.Box, count, selected, x, y int) (int, bool) {
 	return idx, true
 }
 
-// recordMatchListItem renders one global-search row: the session that wrote
-// the node, the node's type, author, and name, and the matched line as the
+// recordMatchListItem renders one match row: the session that wrote the
+// node, the node's type, author, and name, and the matched line as the
 // preview. The List truncates the row at the pane width, so the preview
-// needs no width of its own. See TheoryOfRecordBrowser and
-// records.TheoryOfGlobalRecordSearch.
+// needs no width of its own. A local search repeats the one record its rows
+// belong to in the session column, which the row cannot know to omit. See
+// TheoryOfRecordBrowser, records.TheoryOfGlobalRecordSearch, and
+// records.TheoryOfRecordLocalSearch.
 func recordMatchListItem(m records.RecordSearchMatch) string {
 	return fmt.Sprintf("#%-4d %-17s %-8s %-22s %s",
 		m.SessionID, m.NodeType, m.NodeAuthor, m.NodeName, m.Preview)
@@ -86,38 +88,57 @@ func (b *RecordBrowser) handleSearchKey(key string) bool {
 	return false
 }
 
-// runSearch searches every recorded session for the typed keyword and shows
-// the match list. An empty keyword keeps the bar open: there is nothing to
-// search for. A failed search reports the reason and keeps the current view.
-// See TheoryOfRecordBrowser and records.TheoryOfGlobalRecordSearch.
+// runSearch searches within the scope of the current view: the record list
+// searches every recorded session, and an opened record searches its own
+// tree. Either way the match list becomes the view. An empty keyword keeps
+// the bar open: there is nothing to search for. A failed search reports the
+// reason and keeps the current view. See TheoryOfRecordBrowser,
+// records.TheoryOfGlobalRecordSearch, and records.TheoryOfRecordLocalSearch.
 func (b *RecordBrowser) runSearch() {
 	keyword := strings.TrimSpace(b.searchBar.Line())
 	if keyword == "" {
 		return
 	}
 	b.searching = false
-	if b.searchNodes == nil {
-		b.err = "record search unavailable"
-		return
-	}
-	matches, err := b.searchNodes(keyword)
-	if err != nil {
-		b.err = err.Error()
-		return
+	var matches []records.RecordSearchMatch
+	var scope int64
+	if b.currentID != 0 {
+		// The opened record answers about itself: the tree on screen is
+		// the scope, so the search needs no load. See
+		// records.TheoryOfRecordLocalSearch.
+		tr := b.treePane.treeView
+		if tr == nil {
+			b.err = "the record has no tree to search"
+			return
+		}
+		scope = b.currentID
+		matches = records.SearchRecordTree(scope, tr, keyword)
+	} else {
+		if b.searchNodes == nil {
+			b.err = "record search unavailable"
+			return
+		}
+		found, err := b.searchNodes(keyword)
+		if err != nil {
+			b.err = err.Error()
+			return
+		}
+		matches = found
 	}
 	b.err = ""
-	if b.currentID != 0 {
-		b.backToList()
-	}
 	b.searchKeyword = keyword
 	b.matches = matches
+	b.matchesRecord = scope
 	b.matchSelected = 0
 	b.showingMatches = true
+	b.matchReturn = false
 }
 
-// matchesView renders the global match list: the panel with the tab's title
-// row plus a List over the matches, whose window centers on the selection
-// like the record list's. See TheoryOfRecordBrowser.
+// matchesView renders the match list: the panel with the tab's title row
+// plus a List over the matches, whose window centers on the selection like
+// the record list's. A global search fills it from every record; a local
+// search fills it above the record it searched. See TheoryOfRecordBrowser,
+// records.TheoryOfGlobalRecordSearch, and records.TheoryOfRecordLocalSearch.
 func (b *RecordBrowser) matchesView(box taiui.Box) taiui.Element {
 	if len(b.matches) == 0 {
 		text := "no nodes match the keyword"
@@ -195,9 +216,10 @@ func (b *RecordBrowser) selectMatch(idx int) {
 
 // openMatch opens the match's session when it is not the current one and
 // jumps the tree to the matched node, so the record list, the match list,
-// and the tree are one navigation: the match list is where a global search
-// lands and the tree is where the node reads. A load failure keeps the
-// current view and reports the reason. See TheoryOfRecordBrowser.
+// and the tree are one navigation: the match list is where a search lands
+// and the tree is where the node reads. The tree then sits above the match
+// list, so Esc returns to the matches the jump came from. A load failure
+// keeps the current view and reports the reason. See TheoryOfRecordBrowser.
 func (b *RecordBrowser) openMatch(m records.RecordSearchMatch) {
 	if b.currentID != m.SessionID {
 		b.openRecord(m.SessionID)
@@ -206,6 +228,8 @@ func (b *RecordBrowser) openMatch(m records.RecordSearchMatch) {
 		}
 	}
 	b.jumpToNode(m)
+	b.showingMatches = false
+	b.matchReturn = true
 }
 
 // jumpToNode opens the tree on the matched node and scrolls its first row to
@@ -246,13 +270,25 @@ func (b *RecordBrowser) jumpToNode(m records.RecordSearchMatch) {
 	p.scrollToTreeNode(m.NodeName)
 }
 
-// stepBack returns one navigation level: an opened record closes to the view
-// that opened it — the match list or the record list — and the match list
-// closes to the record list. See TheoryOfRecordBrowser.
+// stepBack returns one navigation level: an opened record returns to the
+// match list it was opened from, an opened record without one closes to the
+// record list, and a match list closes to the view its search ran from — the
+// record list for a global search, the record's tree for a local one. See
+// TheoryOfRecordBrowser.
 func (b *RecordBrowser) stepBack() {
-	if b.currentID != 0 {
-		b.backToList()
+	if b.matchReturn {
+		b.matchReturn = false
+		b.showingMatches = true
+		if b.matchesRecord == 0 {
+			b.backToList()
+		}
 		return
 	}
-	b.showingMatches = false
+	if b.showingMatches {
+		b.showingMatches = false
+		return
+	}
+	if b.currentID != 0 {
+		b.backToList()
+	}
 }

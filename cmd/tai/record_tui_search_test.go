@@ -141,3 +141,118 @@ func TestRecordBrowserGlobalSearch(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordBrowserRecordLocalSearch verifies the search's scope: an opened
+// record searches its own tree instead of every recorded session, and the
+// match list it fills closes back to that record's tree rather than to the
+// record list. See TheoryOfRecordBrowser and records.TheoryOfRecordLocalSearch.
+func TestRecordBrowserRecordLocalSearch(t *testing.T) {
+	var out strings.Builder
+	tr, err := tree.New().WriteAll(
+		tree.WriteOp{Parent: "root", Name: "user-1", Type: tree.TypeUser, Author: tree.AuthorUser, Content: "carries the Widget keyword"},
+		tree.WriteOp{Parent: "root", Name: "model-1", Type: tree.TypeModel, Author: tree.AuthorModel, Content: "unrelated answer"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newRecordBrowserForTest(
+		func() ([]records.SessionInfo, error) {
+			return []records.SessionInfo{
+				{ID: 7, Command: "ai", StartTime: "2026-01-07T03:04:05Z", Status: "success", OpCount: 2},
+			}, nil
+		},
+		func(int64) (*tree.Tree, error) { return tr, nil },
+		0,
+		&out,
+	)
+	asked := 0
+	b.searchNodes = func(string) ([]records.RecordSearchMatch, error) {
+		asked++
+		return nil, nil
+	}
+	b.loadList()
+	b.handleKey("enter")
+	if b.currentID != 7 {
+		t.Fatalf("expected record 7 opened, got %d", b.currentID)
+	}
+
+	// The "/" key in an opened record searches that record alone.
+	b.handleKey("/")
+	for _, key := range []string{"w", "i", "d", "g", "e", "t"} {
+		b.handleKey(key)
+	}
+	b.handleKey("enter")
+	if asked != 0 {
+		t.Fatalf("a local search must not run the global search, it ran %d times", asked)
+	}
+	if !b.showingMatches || len(b.matches) != 1 {
+		t.Fatalf("expected one local match, got showing %v count %d", b.showingMatches, len(b.matches))
+	}
+	if m := b.matches[0]; m.SessionID != 7 || m.NodeName != "user-1" {
+		t.Fatalf("expected the local match on user-1 of record 7, got %#v", m)
+	}
+	out.Reset()
+	b.render()
+	for _, want := range []string{"matches 1", "id 7", "carries the Widget"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("expected %q in the local match list, got %q", want, out.String())
+		}
+	}
+	out.Reset()
+
+	// Enter opens the match in the record already open, above the list.
+	b.handleKey("enter")
+	if b.currentID != 7 || b.showingMatches {
+		t.Fatalf("expected the local match to open the tree, got record %d matches %v", b.currentID, b.showingMatches)
+	}
+	// Esc returns to the match list, which stays in the record.
+	b.handleKey("esc")
+	if b.currentID != 7 || !b.showingMatches {
+		t.Fatalf("expected the local match list above record 7, got record %d matches %v", b.currentID, b.showingMatches)
+	}
+	// A second Esc closes the match list to the record's tree.
+	b.handleKey("esc")
+	if b.currentID != 7 || b.showingMatches {
+		t.Fatalf("expected the record's tree, got record %d matches %v", b.currentID, b.showingMatches)
+	}
+	// The last Esc closes the record to the list.
+	b.handleKey("esc")
+	if b.currentID != 0 {
+		t.Fatalf("expected the record list, got record %d", b.currentID)
+	}
+}
+
+// TestRecordBrowserLocalSearchWithoutTree verifies that a search inside a
+// record whose tree failed to load reports the reason and keeps the current
+// view, instead of falling back to the global search. See TheoryOfRecordBrowser
+// and records.TheoryOfRecordLocalSearch.
+func TestRecordBrowserLocalSearchWithoutTree(t *testing.T) {
+	var out strings.Builder
+	b, _ := recordBrowserFixture(t, &out)
+	asked := 0
+	b.searchNodes = func(string) ([]records.RecordSearchMatch, error) {
+		asked++
+		return nil, nil
+	}
+	b.loadList()
+	// Record 1 has no recorded operations, so its tree fails to load.
+	b.selectRecord(2)
+	b.handleKey("enter")
+	if b.currentID != 1 {
+		t.Fatalf("expected record 1 opened, got %d", b.currentID)
+	}
+	b.handleKey("/")
+	for _, key := range []string{"w", "i", "d", "g", "e", "t"} {
+		b.handleKey(key)
+	}
+	b.handleKey("enter")
+	if asked != 0 {
+		t.Fatalf("the local search must not fall back to the global search, it ran %d times", asked)
+	}
+	if b.showingMatches {
+		t.Fatal("a search with no tree must keep the current view")
+	}
+	if !strings.Contains(b.err, "no tree to search") {
+		t.Fatalf("expected the missing tree to be reported, got %q", b.err)
+	}
+}

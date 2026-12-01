@@ -22,8 +22,7 @@ Record browser theory (cmd/tai):
   TUI: one tab — the record tab — with no generation state, no output
   pane, and no chat input. It owns its own terminal session
   (taiui.Session) and renders three views of that one tab: the record
-  list, the tree of an opened record, and the global search's match
-  list.
+  list, the tree of an opened record, and a search's match list.
 - The RecordBrowserEnabled marker states that the selected command's
   TUI is the browser. The record command provides it for its browsing
   modes — the list and an opened record — and withdraws it in the
@@ -40,20 +39,26 @@ Record browser theory (cmd/tai):
   preview keeps most of the row width; the full timestamp remains in
   the transcript. See records.TheoryOfSessionBrowsing.
 - The "/" key opens a one-row keyword bar over the browser, and Enter
-  searches EVERY recorded session — the search is global, because the
-  user remembers a phrase and not the session that wrote it — through
-  records.SearchRecordNodes, whose rule is
-  records.TheoryOfGlobalRecordSearch's subject. The bar takes the
+  searches within the scope of the view that opened it. The record list
+  searches EVERY recorded session through records.SearchRecordNodes,
+  because the user remembers a phrase and not the session that wrote
+  it; an opened record searches its own tree through
+  records.SearchRecordTree, because a reader inside one record asks
+  about that record. Those two rules are
+  records.TheoryOfGlobalRecordSearch's and
+  records.TheoryOfRecordLocalSearch's subject. The bar takes the
   keyboard while it is open: a plain character edits the keyword
   instead of running a navigation action, Enter runs the search, and
   Esc or Ctrl-C closes the bar. The terminal cursor shows at the
   editing position exactly while the bar is open.
 - The match list is the third view: one row per matched node, carrying
   the session, the node's type, author, and name, and the matched line
-  as the preview. The up and down keys, the page keys, home and end,
-  and the wheel move its selection; Enter or a double click opens the
-  match's record — loading it when it is not the current one — and
-  jumps the tree to the matched node.
+  as the preview. A local search fills the same list above its record,
+  so the session column repeats the one record the rows belong to. The
+  up and down keys, the page keys, home and end, and the wheel move its
+  selection; Enter or a double click opens the match's record — loading
+  it when it is not the current one — and jumps the tree to the matched
+  node.
 - A jump opens the record's structure: the whole projection (the v-key
   filters would hide a node the user asked for), every subtree fold on
   the node's path cleared, the node expanded when the keyword was found
@@ -61,9 +66,10 @@ Record browser theory (cmd/tai):
   the pane top. The tree's own expansion invariant supplies the last
   step (see TheoryOfTreeTab).
 - Esc steps back one level along the same path: the tree closes to the
-  view that opened it — the match list or the record list — and the
-  match list closes to the record list. A press on the title row's
-  status follows the same path.
+  match list it was opened from, or to the record list when no match
+  list opened it, and a match list closes to the view its search ran
+  from — the record list for a global search, the record's tree for a
+  local one. A press on the title row's status follows the same path.
 - The tree view renders the opened record's tree with the Tree tab's own
   rendering and pointer interaction — the same rows, fold column,
   previews, expansions, and collapse-all — so a record is browsed
@@ -89,11 +95,11 @@ Record browser theory (cmd/tai):
   since the last change; the row ranges the pointer mapping reads come
   from the same display.
 - The title row's left side carries the status: "count N" for the record
-  list, "matches N" while a global search's match list is the view, and
-  "id N" while a record is open. A press on the status steps back one
-  level; the two leading cells stay untouched, keeping the title row's
-  rule at the box edge. The title's center carries only the fixed tab
-  name "Record". See TheoryOfTabTitleStatus.
+  list, "matches N" while a match list is the view or waits below the
+  record it opened, and "id N" while a record is open. A press on the
+  status steps back one level; the two leading cells stay untouched,
+  keeping the title row's rule at the box edge. The title's center
+  carries only the fixed tab name "Record". See TheoryOfTabTitleStatus.
 - Rendering stays a plain function of the browser's state: the browser
   rebuilds a full element tree per frame from its records, the opened
   tree, and the projection, following the TUI's rendering pattern.
@@ -127,7 +133,7 @@ var recordBrowserHelp = []string{
 	"page up / down\ta page of records or matches; a page of tree rows",
 	"home / end\tfirst / last record, match, or row",
 	"esc\tclose the keyword bar; step back one view level",
-	"/\tsearch every recorded session for a keyword",
+	"/\tsearch for a keyword: every record from the list, the opened record alone",
 	"click\tselect a record or match",
 	"double-click\topen a record or match; toggle a tree node's expansion",
 	"tree column\tclick ▸ / ▾ to collapse / expand the node",
@@ -184,7 +190,7 @@ type RecordBrowser struct {
 	listSessions records.ListSessionInfos
 	loadTree     records.LoadSessionTree
 	// searchNodes searches every recorded session's tree by keyword; it
-	// backs the global search the "/" key opens. See
+	// backs the global search the "/" key runs from the record list. See
 	// records.TheoryOfGlobalRecordSearch.
 	searchNodes records.SearchRecordNodes
 	// openSession is the record the -session flag selects: the browser
@@ -194,19 +200,25 @@ type RecordBrowser struct {
 	infos    []records.SessionInfo
 	selected int
 
-	// The global search's state. searching reports that the keyword bar
-	// holds the keyboard; searchBar carries the typed keyword and the
-	// editing cursor; searchKeyword is the keyword the match list on
-	// screen answers; matches is that list; showingMatches reports that
-	// the match list is the view; and matchSelected is its selection.
-	// searchCursorShown tracks the terminal cursor across renders, so the
-	// cursor shows at the editing position exactly while the bar is open.
-	// See TheoryOfRecordBrowser.
+	// The search's state. searching reports that the keyword bar holds
+	// the keyboard; searchBar carries the typed keyword and the editing
+	// cursor; searchKeyword is the keyword the match list on screen
+	// answers; matches is that list; showingMatches reports that the
+	// match list is the view; matchesRecord is the record that list
+	// answers, zero for the global search the record list runs;
+	// matchReturn reports that an opened record sits above a match list;
+	// and matchSelected is the list's selection. searchCursorShown tracks
+	// the terminal cursor across renders, so the cursor shows at the
+	// editing position exactly while the bar is open. See
+	// TheoryOfRecordBrowser, records.TheoryOfGlobalRecordSearch, and
+	// records.TheoryOfRecordLocalSearch.
 	searching         bool
 	searchBar         taiui.InputBar
 	searchKeyword     string
 	matches           []records.RecordSearchMatch
 	showingMatches    bool
+	matchesRecord     int64
+	matchReturn       bool
 	matchSelected     int
 	searchCursorShown bool
 
@@ -350,6 +362,10 @@ func (b *RecordBrowser) openRecord(id int64) {
 	p.scrolls[paneIdx] = taiui.ScrollState{}
 	p.mu.Unlock()
 	b.currentID = id
+	// A freshly opened record is the view: a match list or a jump that
+	// led here is spent. See TheoryOfRecordBrowser.
+	b.showingMatches = false
+	b.matchReturn = false
 	b.err = ""
 	if err != nil {
 		b.err = err.Error()
@@ -406,12 +422,15 @@ func (b *RecordBrowser) render() {
 	height := max(b.height, 1)
 	box := b.tabBox()
 	b.syncTreePane()
+	// The match list wins over the tree: a search run inside an opened
+	// record shows its matches above that record. See
+	// TheoryOfRecordBrowser.
 	var view taiui.Element
 	switch {
-	case b.currentID != 0:
-		view = b.treeView(box)
 	case b.showingMatches:
 		view = b.matchesView(box)
+	case b.currentID != 0:
+		view = b.treeView(box)
 	default:
 		view = b.listView(box)
 	}
@@ -467,7 +486,10 @@ func (b *RecordBrowser) treeScroll() *taiui.ScrollState {
 
 func (b *RecordBrowser) navText() string {
 	segments := []string{fmt.Sprintf("count %d", len(b.infos))}
-	if b.showingMatches {
+	// The matches stand while their list is the view and while the tree
+	// it opened sits above them, so a jump keeps its way back on screen.
+	// See TheoryOfRecordBrowser.
+	if b.showingMatches || b.matchReturn {
 		segments = append(segments, fmt.Sprintf("matches %d", len(b.matches)))
 	}
 	if b.currentID != 0 {
@@ -620,11 +642,11 @@ func recordStartText(start string) string {
 
 func (b *RecordBrowser) move(delta int) {
 	switch {
+	case b.showingMatches:
+		b.selectMatch(b.matchSelected + delta)
 	case b.currentID != 0:
 		b.syncTreeScroll()
 		b.treeScroll().Scroll(delta)
-	case b.showingMatches:
-		b.selectMatch(b.matchSelected + delta)
 	default:
 		b.selectRecord(b.selected + delta)
 	}
@@ -632,11 +654,11 @@ func (b *RecordBrowser) move(delta int) {
 
 func (b *RecordBrowser) pageMove(direction int) {
 	switch {
+	case b.showingMatches:
+		b.selectMatch(b.matchSelected + direction*max(b.listBox().Height(), 1))
 	case b.currentID != 0:
 		b.syncTreeScroll()
 		b.treeScroll().PageScroll(direction, taiui.PaneHeight(b.tabBox()))
-	case b.showingMatches:
-		b.selectMatch(b.matchSelected + direction*max(b.listBox().Height(), 1))
 	default:
 		b.selectRecord(b.selected + direction*max(b.listBox().Height(), 1))
 	}
@@ -644,6 +666,12 @@ func (b *RecordBrowser) pageMove(direction int) {
 
 func (b *RecordBrowser) moveTo(last bool) {
 	switch {
+	case b.showingMatches:
+		if last {
+			b.selectMatch(len(b.matches) - 1)
+		} else {
+			b.selectMatch(0)
+		}
 	case b.currentID != 0:
 		top := 0
 		if last {
@@ -654,12 +682,6 @@ func (b *RecordBrowser) moveTo(last bool) {
 		}
 		b.syncTreeScroll()
 		b.treeScroll().ScrollTo(top)
-	case b.showingMatches:
-		if last {
-			b.selectMatch(len(b.matches) - 1)
-		} else {
-			b.selectMatch(0)
-		}
 	default:
 		if last {
 			b.selectRecord(len(b.infos) - 1)
@@ -670,13 +692,13 @@ func (b *RecordBrowser) moveTo(last bool) {
 }
 
 func (b *RecordBrowser) openSelected() {
-	if b.currentID != 0 {
-		return
-	}
 	if b.showingMatches {
 		if len(b.matches) > 0 {
 			b.openMatch(b.matches[b.matchSelected])
 		}
+		return
+	}
+	if b.currentID != 0 {
 		return
 	}
 	if len(b.infos) == 0 {
@@ -738,10 +760,10 @@ func (b *RecordBrowser) handleMouseKey(key string) bool {
 	case "leftdrag":
 		// A swipe the terminal reports as a button-held drag scrolls the
 		// record's tree from the press origin, so the content follows
-		// the pointer. The list view carries no drag: its selection
-		// moves by the wheel and the scroll keys. See
+		// the pointer. The list view and the match list carry no drag:
+		// their selection moves by the wheel and the scroll keys. See
 		// TheoryOfRecordBrowser.
-		if b.currentID == 0 {
+		if b.currentID == 0 || b.showingMatches {
 			break
 		}
 		b.syncTreeScroll()
@@ -764,12 +786,14 @@ func (b *RecordBrowser) handleMouseKey(key string) bool {
 			b.stepBack()
 			return false
 		}
+		// The match list covers whatever it was opened from, so its
+		// rows take the press first. See TheoryOfRecordBrowser.
+		if b.showingMatches {
+			b.matchesPress(x, y)
+			break
+		}
 		if b.currentID == 0 {
-			if b.showingMatches {
-				b.matchesPress(x, y)
-			} else {
-				b.listPress(x, y)
-			}
+			b.listPress(x, y)
 			break
 		}
 		// A press inside the tree's content area anchors a swipe. The
@@ -829,11 +853,13 @@ func (b *RecordBrowser) handleKey(key string) bool {
 	case "enter":
 		b.openSelected()
 	case "v":
-		if b.currentID != 0 {
+		// The projection keys act on the tree alone, never on the match
+		// list that covers it.
+		if b.currentID != 0 && !b.showingMatches {
 			b.treePane.cycleTreeView()
 		}
 	case "c":
-		if b.currentID != 0 {
+		if b.currentID != 0 && !b.showingMatches {
 			b.treePane.collapseAllTreeNodes()
 		}
 	case "r":

@@ -9,14 +9,15 @@ import (
 
 const TheoryOfGlobalRecordSearch = `
 Global record search theory:
-- The search spans every recorded session, not the opened record: the
-  user remembers a phrase, not the session that wrote it, so a search
-  limited to one record would force a walk through every record before
-  the phrase turns up. The keyword is matched against a node's content
-  and its metadata — name, type, author — the fields the Tree tab's own
-  search reads (cmd/tai.TheoryOfTreeSearch), with case folding this
-  search adds because a hunted phrase is not remembered by its
-  capitalization.
+- The search spans every recorded session. The record browser runs it
+  from the record list, the view that stands for all records; an opened
+  record searches its own tree instead (TheoryOfRecordLocalSearch),
+  because a reader inside one record asks about that record while a
+  reader at the list remembers a phrase without remembering the session
+  that wrote it. The keyword is matched against a node's content and its
+  metadata — name, type, author — the fields the Tree tab's own search
+  reads (cmd/tai.TheoryOfTreeSearch), with case folding this search adds
+  because a hunted phrase is not remembered by its capitalization.
 - The match unit is the node, not the substring: a list entry names one
   node of one session and jumps there. A node with five matching lines
   lists once; the entry's preview carries the first matching content
@@ -41,12 +42,30 @@ Global record search theory:
   every node of every session.
 `
 
-// RecordSearchMatch is one recorded node the global record search matched:
+const TheoryOfRecordLocalSearch = `
+Local record search theory:
+- A search inside one opened record answers within that record. The
+  scope is the record's replayed tree, not the database: the tree is
+  what the reader sees, so every match sits in the structure on screen
+  and a jump needs no load.
+- The match rule is the global search's rule — content first, then the
+  node's metadata, with the same case folding — because one keyword must
+  mean one thing wherever it is typed. The entries carry no session
+  command or start time: the list answers one record, so a row that
+  repeated them would restate what the view already holds.
+- The match list a local search fills closes back to the record's tree,
+  not to the record list, so the reader keeps the record that answered
+  the question.
+`
+
+// RecordSearchMatch is one recorded node a record search matched — the
+// global search over every session or the local search inside one record:
 // the session that wrote it, the node's identity, and where the keyword was
 // found. ContentLine is the 0-based matched content line, or -1 for a
 // metadata-only match; Preview carries the matched line, or the node's
-// first content line for a metadata-only match.
-// See TheoryOfGlobalRecordSearch.
+// first content line for a metadata-only match. Command and StartTime are
+// filled by the global search alone.
+// See TheoryOfGlobalRecordSearch and TheoryOfRecordLocalSearch.
 type RecordSearchMatch struct {
 	SessionID   int64
 	Command     string
@@ -111,7 +130,6 @@ ORDER BY s.id DESC`, pattern, pattern, pattern, pattern)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	folded := strings.ToLower(keyword)
 	var matches []RecordSearchMatch
 	for _, c := range candidates {
 		ops, err := loadOps(recorder, c.id)
@@ -123,24 +141,44 @@ ORDER BY s.id DESC`, pattern, pattern, pattern, pattern)
 		// operations are the loader's diagnosis, not the search's. See
 		// tree.TheoryOfReplayTolerance.
 		tr, _ := tree.ReplayTolerant(ops)
-		for _, n := range tr.Filter(func(n *tree.Node) bool { return n.Type != tree.TypeRoot }) {
-			line, preview, ok := recordNodeMatch(n, folded)
-			if !ok {
-				continue
-			}
-			matches = append(matches, RecordSearchMatch{
-				SessionID:   c.id,
-				Command:     c.command,
-				StartTime:   c.start,
-				NodeName:    n.Name,
-				NodeType:    n.Type,
-				NodeAuthor:  n.Author,
-				ContentLine: line,
-				Preview:     preview,
-			})
+		for _, m := range SearchRecordTree(c.id, tr, keyword) {
+			m.Command = c.command
+			m.StartTime = c.start
+			matches = append(matches, m)
 		}
 	}
 	return matches, nil
+}
+
+// SearchRecordTree searches one record's replayed tree for nodes whose
+// content or metadata contains the keyword, in tree order. The matches
+// carry the session id and the node's identity; Command and StartTime stay
+// empty because the list answers that one record.
+// See TheoryOfRecordLocalSearch.
+func SearchRecordTree(sessionID int64, tr *tree.Tree, keyword string) []RecordSearchMatch {
+	if tr == nil {
+		return nil
+	}
+	folded := strings.ToLower(strings.TrimSpace(keyword))
+	if folded == "" {
+		return nil
+	}
+	var matches []RecordSearchMatch
+	for _, n := range tr.Filter(func(n *tree.Node) bool { return n.Type != tree.TypeRoot }) {
+		line, preview, ok := recordNodeMatch(n, folded)
+		if !ok {
+			continue
+		}
+		matches = append(matches, RecordSearchMatch{
+			SessionID:   sessionID,
+			NodeName:    n.Name,
+			NodeType:    n.Type,
+			NodeAuthor:  n.Author,
+			ContentLine: line,
+			Preview:     preview,
+		})
+	}
+	return matches
 }
 
 // keywordFilterSQL is the SQL predicate that decides whether one recorded
