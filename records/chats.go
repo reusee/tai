@@ -25,8 +25,7 @@ const (
 // predicate runs against idx_tree_ops_user, so the list never scans the
 // operation stream: every row holds a session's recorded content, and a
 // full scan made the record subcommand's start wait on the whole database.
-// The index also yields the matches in preview order, so the ordering needs
-// no temporary b-tree. See TheoryOfSessionBrowsing.
+// See TheoryOfSessionBrowsing.
 const sessionChatsSQL = `
 SELECT o.session_id, o.content
 FROM tree_ops o
