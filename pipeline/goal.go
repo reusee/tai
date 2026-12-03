@@ -285,9 +285,11 @@ run-N node (tree.TypeRun) under the tree root before each run, and the run
 writes its loop-N nodes under that node, so the tree attributes every loop
 to its run. Loop numbers continue across runs, so every loop node keeps a
 unique name and a display front-end numbers the loops of the whole goal.
-The attempt statistics accumulate the same way: AttemptStat.Loop is the
-loop's goal-wide number. The tree is the only cross-run record — the runs
-exchange no prompt material.
+Attempt numbers continue across loops the same way: every loop seeds its
+attempt counter from the goal's one tree, so the attempts of the whole goal
+form one increasing sequence. The attempt statistics accumulate the same
+way: AttemptStat.Loop is the loop's goal-wide number. The tree is the only
+cross-run record — the runs exchange no prompt material.
 `
 
 // GoalSystemPrompt teaches the model the goal-directed execution protocol:
@@ -1162,6 +1164,11 @@ func runGoalRun(
 		*allStats = append(*allStats, stats...)
 		for i := loopStart; i < len(*allStats); i++ {
 			(*allStats)[i].Loop = *loopsRun
+			// The attempt number is goal-wide as well: the session tree's
+			// attempt nodes continue across loops, so the statistics name
+			// the attempts the same way instead of restarting at 1 under
+			// every loop. See TheoryOfAttemptStatistics.
+			(*allStats)[i].Attempt = i + 1
 		}
 		state.summaries = appendLoopSummaries(state.summaries, *loopsRun, (*allStats)[loopStart:])
 		stop := state.applyLoopResult(*loopsRun, result, err, reporter)

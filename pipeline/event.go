@@ -62,10 +62,12 @@ input on the first attempt, the previous round's feedback and idle
 input queued since the previous attempt opened, and the chat phase's
 input consumed inside the attempt's own phase chain. The session's
 system node stays the attempt nodes' sibling. Attempt numbering is
-session-wide within one run — retries and the attempts of
-component-triggered generations and idle-handler inputs continue the
-sequence instead of restarting at 1 — and the attempt number appears
-in the attempt node's content and the event node contents. A
+session-wide — retries and the attempts of component-triggered
+generations and idle-handler inputs continue the sequence instead of
+restarting at 1, and a continued run seeds its counter from the
+goal's one tree, so the number continues across the goal's loops as
+well — and the attempt number appears in the attempt node's content
+and the event node contents. A
 generation completes when an attempt finishes with a summary block
 and a normal finish reason. Retries re-execute the phase chain as a
 new attempt, up to the retry budget.

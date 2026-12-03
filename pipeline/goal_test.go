@@ -727,6 +727,43 @@ func TestRunGoalAggregatesStatsWithLoopNumbers(t *testing.T) {
 	}
 }
 
+// TestRunGoalAttemptStatsContinueAcrossLoops verifies that the goal's
+// aggregated attempt statistics number the attempts in one increasing
+// sequence across loops, matching the session tree's attempt nodes: a
+// later loop's attempts continue the earlier loops' numbering instead of
+// restarting at 1. See TheoryOfAttemptStatistics.
+func TestRunGoalAttemptStatsContinueAcrossLoops(t *testing.T) {
+	calls := 0
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: &bytes.Buffer{},
+		Generate: func(ctx context.Context, _ int, _ GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			stats := []AttemptStat{{Attempt: 1}}
+			if calls == 1 {
+				return doneWithChangesResult(), stats, nil
+			}
+			return doneResult(), stats, nil
+		},
+	})
+	if !result.Achieved {
+		t.Fatal("goal must be achieved")
+	}
+	if calls != 3 {
+		t.Fatalf("ran %d loops, want 3: a two-loop run and a one-loop run", calls)
+	}
+	if len(result.Stats) != 3 {
+		t.Fatalf("got %d stats, want 3", len(result.Stats))
+	}
+	for i, stat := range result.Stats {
+		if stat.Attempt != i+1 {
+			t.Fatalf("stat %d attempt = %d, want %d", i, stat.Attempt, i+1)
+		}
+		if stat.Loop != i+1 {
+			t.Fatalf("stat %d loop = %d, want %d", i, stat.Loop, i+1)
+		}
+	}
+}
+
 // TestRunGoalReportsTreeThroughObserver verifies that the goal tree
 // observer receives the run's session tree after each progress message
 // is recorded as a goal structure node, so a display front-end renders

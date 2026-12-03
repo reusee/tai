@@ -39,7 +39,11 @@ immutable tree, and one run owns exactly one tree.
   (tree.TypeAttempt, program author), written under the session
   parent when the attempt opens: the attempt's events, response,
   summaries, blocks, and errors are its children, together with the
-  user prompts the attempt consumes. Every message/user node hangs
+  user prompts the attempt consumes. The node content carries the
+  attempt number, and the number continues across the loops of a
+  goal: a continued run seeds its counter from the attempt nodes the
+  goal's one tree already carries, so the sequence never restarts at
+  1 under a later loop node. Every message/user node hangs
   under the attempt that consumes it: the initial input joins the
   first attempt node; the round feedback (component, retry, or
   correction feedback, program author) and the idle handler's input
@@ -872,9 +876,9 @@ func (ls *loopState) attemptParent() string {
 // initial input on the first attempt, and the feedback and idle input
 // queued since the previous attempt — join the attempt node, written
 // right after it opens and before its generator node. The node
-// content carries the session-wide attempt number. The system node is
-// written before any attempt and stays the attempt nodes' sibling.
-// See TheoryOfSessionTree.
+// content carries the attempt number, which continues across the
+// loops of a goal. The system node is written before any attempt and
+// stays the attempt nodes' sibling. See TheoryOfSessionTree.
 func (ls *loopState) writeAttemptNode() {
 	if ls.sessionTree == nil {
 		return

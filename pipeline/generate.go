@@ -116,18 +116,23 @@ the generation output writer via a deferred call, so the table is still
 shown in command-line mode even when the session ends early due to an
 error; a live consumer reads the per-attempt usage from the run's usage
 event nodes instead (see TheoryOfUsageLogging). When the goal runner
-aggregates the statistics of every loop, it tags each entry with
-AttemptStat.Loop.
+aggregates the statistics of every loop, it owns the goal-wide
+numbering: it tags each entry with AttemptStat.Loop and renumbers
+AttemptStat.Attempt, so the goal's attempts keep one increasing
+sequence across runs and loops, matching the session tree's attempt
+nodes.
 `
 
 // AttemptStat records per-attempt token usage (prompt, completion,
 // thoughts, cached), running time, and summary for a single generation
 // attempt. The Attempt field is the 1-based attempt number, continuing
-// across the generations of one session (a codes run or one goal loop).
-// The Loop field identifies the goal loop that produced the
-// attempt when the statistics are aggregated across a goal run's loops;
-// it is zero for single-session runs (the auto-detected default, ai,
-// next). See TheoryOfAttemptStatistics.
+// across the generations of one session; a goal aggregates the loops'
+// statistics into one slice and renumbers Attempt across them, so the
+// number continues across the goal's loops as well and matches the
+// session tree's attempt nodes. The Loop field identifies the goal loop
+// that produced the attempt when the statistics are aggregated across a
+// goal run's loops; it is zero for single-session runs (the
+// auto-detected default, ai, next). See TheoryOfAttemptStatistics.
 type AttemptStat struct {
 	Loop             int
 	Attempt          int

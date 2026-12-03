@@ -357,14 +357,16 @@ type loopState struct {
 	// nil sink drains nothing. See generators.TheoryOfEventRecorder.
 	eventSink *generators.EventSink
 
-	// attempt is the session-wide 1-based attempt number of the attempt
-	// being executed: it increments across every attempt of the run and
-	// never resets, so component-triggered generations and
-	// idle-handler inputs continue the sequence instead of restarting
-	// at 1. attemptInGeneration is the attempt's position within its
+	// attempt is the 1-based attempt number of the attempt being
+	// executed: it increments across every attempt of the run and,
+	// because a continued run resumes the number from the goal's
+	// session tree, across the goal's loops as well, so
+	// component-triggered generations, idle-handler inputs, and later
+	// loops continue the sequence instead of restarting at 1.
+	// attemptInGeneration is the attempt's position within its
 	// generation's retry budget (1-based), pairing with maxRetries for
 	// the truncated and retry budget lines carried in event node
-	// contents. See TheoryOfLoopEvents.
+	// contents. See TheoryOfLoopEvents and TheoryOfSessionTree.
 	attempt             int
 	attemptInGeneration int
 
@@ -1818,6 +1820,12 @@ func (Module) Run(
 			if continuation.Tree != nil {
 				ls.sessionTree = continuation.Tree
 				ls.sessionRoot = continuation.Parent
+				// The attempt counter continues across the goal's loops:
+				// the goal's one tree already carries every earlier loop's
+				// attempt nodes, so the loop resumes the sequence instead
+				// of restarting at 1 under its own loop node. See
+				// TheoryOfSessionTree.
+				ls.attempt = len(ls.sessionTree.ByType(tree.TypeAttempt))
 			} else {
 				ls.sessionTree = tree.New()
 				ls.sessionRoot = "root"
