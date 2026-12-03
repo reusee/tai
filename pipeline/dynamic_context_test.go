@@ -181,3 +181,28 @@ func TestSystemPromptNoTheoryConstantReferences(t *testing.T) {
 		}
 	}
 }
+
+// TestSystemPromptBlocksOmitParentHeader verifies that the session tree
+// prompt directs the model to omit the parent parameter on the kinds
+// that do not read it. A block node always hangs under the model node
+// that emitted it, so a model that reads the parameter as generally
+// available emits it on go-src and ingest blocks for nothing. The
+// prompt states the directive and its reason; describing the parameter
+// as ineffective would invite the model to keep writing it. The
+// asserted phrase sits on one prompt line, because the prompt wraps its
+// prose and a phrase split across a line break would never match.
+func TestSystemPromptBlocksOmitParentHeader(t *testing.T) {
+	prompt := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() codetypes.PartsProvider { return mockPartsProvider{} },
+	).Get[SystemPrompt]()
+	s := string(prompt)
+	if !strings.Contains(s, "Omit the parent parameter there") {
+		t.Fatal("the session tree prompt must tell the model to omit the parent parameter on other kinds")
+	}
+	if strings.Contains(s, "may carry an optional parent") {
+		t.Fatal("the session tree prompt must not present the parent parameter as generally available")
+	}
+}

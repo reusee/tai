@@ -298,7 +298,7 @@ func TestWriteBlockNodesCollectedAndHandled(t *testing.T) {
 	// the block kind it records. See TheoryOfSessionTree.
 	handled := []blocks.Block{{Kind: "change", Body: "func Foo() {}"}}
 	collected := []blocks.Block{{Kind: "shell", Body: "echo hi"}}
-	names, _, namingErrs, tr := writeBlockNodes(base, respName, handled, collected)
+	names, namingErrs, tr := writeBlockNodes(base, respName, handled, collected)
 	if len(namingErrs) != 0 {
 		t.Fatalf("unexpected naming errors: %v", namingErrs)
 	}
@@ -320,7 +320,7 @@ func TestWriteBlockNodesCollectedAndHandled(t *testing.T) {
 	// A done block becomes a block::done node: a block node's type is
 	// BlockType(kind), distinct from the message::done plan mark written
 	// by the plan-op component. See TheoryOfSessionTree and TheoryOfPlan.
-	doneNames, _, _, doneTree := writeBlockNodes(tr, respName, nil, []blocks.Block{{Kind: "done", Body: "goal achieved"}})
+	doneNames, _, doneTree := writeBlockNodes(tr, respName, nil, []blocks.Block{{Kind: "done", Body: "goal achieved"}})
 	if len(doneNames) != 1 || doneNames[0] == "" {
 		t.Fatalf("expected a done node name, got %v", doneNames)
 	}
@@ -336,7 +336,7 @@ func TestWriteBlockNodesCollectedAndHandled(t *testing.T) {
 		{Kind: "new-plan", Boundary: "甲乙", Body: "plan"},
 		{Kind: "shell", Body: "echo again"},
 	}
-	batchNames, _, batchErrs, batchTree := writeBlockNodes(doneTree, respName, nil, invalid)
+	batchNames, batchErrs, batchTree := writeBlockNodes(doneTree, respName, nil, invalid)
 	if len(batchErrs) == 0 {
 		t.Fatal("expected naming errors for the new-plan block without parent")
 	}
@@ -360,7 +360,7 @@ func TestWriteBlockResultNodesZip(t *testing.T) {
 		t.Fatal(err)
 	}
 	collected := []blocks.Block{{Kind: "shell", Body: "a"}, {Kind: "shell", Body: "b"}}
-	names, _, _, tr := writeBlockNodes(base, respName, nil, collected)
+	names, _, tr := writeBlockNodes(base, respName, nil, collected)
 
 	// One part per block: a result child per block node.
 	zipped := writeBlockResultNodes(tr, []components.ComponentOutput{{
@@ -395,65 +395,55 @@ func TestWriteBlockResultNodesZip(t *testing.T) {
 	}
 }
 
-// TestWriteBlockNodesInBatchReferences verifies that a collected block
-// may reference a parent node an earlier new-plan block of the same
-// batch declares: the reference passes validation, the block node's
-// write is deferred, and writeDeferredBlockNodes records it under the
-// named node once the component has created it. A duplicate declared
-// name and a forward reference are naming faults. See
-// TheoryOfSessionTree.
-func TestWriteBlockNodesInBatchReferences(t *testing.T) {
+// TestWriteBlockNodesIgnoreParentHeader verifies that a block parsed
+// from the model output always joins the attempt's model node: a
+// header parent parameter never moves a block node, because the block
+// is the model's own act. The parameter serves the node placement of
+// its own kind — new-plan and response name the node their component
+// writes, plan-op names the plan entry a subtask refines — while their
+// block nodes still join the model node. See TheoryOfSessionTree.
+func TestWriteBlockNodesIgnoreParentHeader(t *testing.T) {
 	base, respName, err := tree.New().WriteAuto("root", "model", tree.TypeModel, tree.AuthorModel, "resp")
 	if err != nil {
 		t.Fatal(err)
 	}
 	collected := []blocks.Block{
+		{Kind: "go-src", Attributes: map[string]string{"parent": "root"}, Body: "Foo"},
+		{Kind: "ingest", Attributes: map[string]string{"parent": "root"}, Body: `<file path="a.go" />`},
+		{Kind: "plan-op", Attributes: map[string]string{"op": "add", "name": "entry-1", "parent": "root"}, Body: "task"},
 		{Kind: "new-plan", Attributes: map[string]string{"parent": "root", "name": "plan-1"}, Body: "plan"},
-		{Kind: "shell", Attributes: map[string]string{"parent": "plan-1"}, Body: "echo hi"},
 	}
-	names, deferred, namingErrs, tr := writeBlockNodes(base, respName, nil, collected)
+	names, namingErrs, tr := writeBlockNodes(base, respName, nil, collected)
 	if len(namingErrs) != 0 {
 		t.Fatalf("unexpected naming errors: %v", namingErrs)
 	}
-	if len(deferred) != 1 || deferred[0] != 1 {
-		t.Fatalf("expected the shell block deferred, got %v", deferred)
+	for i, kind := range []string{"go-src", "ingest", "plan-op", "new-plan"} {
+		node, ok := tr.Node(names[i])
+		if !ok {
+			t.Fatalf("expected a node for the %s block", kind)
+		}
+		if node.Parent != respName {
+			t.Fatalf("the %s block node must hang under the model node %q, got %q", kind, respName, node.Parent)
+		}
+		if node.Type != tree.BlockType(kind) {
+			t.Fatalf("expected a %s node, got %s", tree.BlockType(kind), node.Type)
+		}
 	}
-	if names[1] != "" {
-		t.Fatalf("the deferred block's name must stay empty until written, got %q", names[1])
-	}
-	if names[0] == "" {
-		t.Fatal("expected the new-plan block node written immediately")
-	}
-	// The new-plan component writes the named plan node.
-	tr, err = tr.Write("root", "plan-1", tree.TypePlan, tree.AuthorModel, "plan")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr = writeDeferredBlockNodes(tr, respName, collected, names, deferred)
-	shellNode, ok := tr.Node(names[1])
-	if !ok || shellNode.Parent != "plan-1" {
-		t.Fatalf("expected the deferred block under plan-1, got ok=%v node=%+v", ok, shellNode)
+
+	// The new-plan block's parent parameter still places the named plan
+	// node, so a parent absent from the tree is a naming fault.
+	if _, errs, _ := writeBlockNodes(base, respName, nil, []blocks.Block{
+		{Kind: "new-plan", Attributes: map[string]string{"parent": "missing", "name": "plan-2"}, Body: "plan"},
+	}); len(errs) == 0 {
+		t.Fatal("expected a naming error for a new-plan block whose parent is absent")
 	}
 
 	// Two blocks declaring the same name discard the batch.
-	dup := []blocks.Block{
-		{Kind: "new-plan", Attributes: map[string]string{"parent": "root", "name": "plan-1"}, Body: "a"},
-		{Kind: "new-plan", Attributes: map[string]string{"parent": "root", "name": "plan-1"}, Body: "b"},
-	}
-	_, _, dupErrs, _ := writeBlockNodes(base, respName, nil, dup)
-	if len(dupErrs) == 0 {
+	if _, errs, _ := writeBlockNodes(base, respName, nil, []blocks.Block{
+		{Kind: "new-plan", Attributes: map[string]string{"parent": "root", "name": "plan-3"}, Body: "a"},
+		{Kind: "new-plan", Attributes: map[string]string{"parent": "root", "name": "plan-3"}, Body: "b"},
+	}); len(errs) == 0 {
 		t.Fatal("expected a naming error for the duplicate declared name")
-	}
-
-	// A reference to a name declared later in the batch is a naming
-	// fault, because the components write in block order.
-	fwd := []blocks.Block{
-		{Kind: "shell", Attributes: map[string]string{"parent": "plan-2"}, Body: "echo"},
-		{Kind: "new-plan", Attributes: map[string]string{"parent": "root", "name": "plan-2"}, Body: "p"},
-	}
-	_, _, fwdErrs, _ := writeBlockNodes(base, respName, nil, fwd)
-	if len(fwdErrs) == 0 {
-		t.Fatal("expected a naming error for the forward reference")
 	}
 }
 

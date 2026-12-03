@@ -35,8 +35,9 @@ it, and the kind prompts describe only their kind-specific semantics without
 restating the heredoc format. See blocks.TheoryOfBlockFormatGeneral.
 
 The session tree is taught by a prompt-only component placed right after
-the block-format one (SessionTreeSystemPrompt); the optional-parent,
-required parent/name, and program-validated-naming contracts are owned by
+the block-format one (SessionTreeSystemPrompt); the fixed model-node
+placement of every block node, the required parent and name parameters of
+new-plan and response blocks, and the program-validated naming are owned by
 TheoryOfSessionTree and are not repeated here. The new-plan and response
 components follow the ingest component; declaring their kinds registers
 them in KnownKinds.
@@ -326,11 +327,13 @@ func (Module) CodesComponents(
 		PromptSection: blocks.BlockFormatSystemPrompt,
 	})
 
-	// Session tree teaching: any block kind's header may carry a
-	// parent parameter, every round's feedback closes with the tree
-	// outline, and node names are program-validated — a duplicate
-	// name or unknown parent discards the whole block batch and is
-	// fed back as a System note. See TheoryOfSessionTree.
+	// Session tree teaching: every block node hangs under the model node
+	// that emitted it, so the header parent parameter only matters to the
+	// kinds that place a node — new-plan, response, and plan-op; every
+	// round's feedback closes with the tree outline, and node names are
+	// program-validated — a duplicate name or unknown parent discards the
+	// whole block batch and is fed back as a System note. See
+	// TheoryOfSessionTree.
 	comps = append(comps, components.Component{
 		PromptSection: SessionTreeSystemPrompt,
 	})

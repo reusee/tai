@@ -77,25 +77,24 @@ immutable tree, and one run owns exactly one tree.
   through two paths and a thoughts-only attempt carries no model node
   for a model-only check to detect.
 - Block nodes are written in one validated batch before the components
-  process the blocks: a block's header may carry a parent parameter
-  (default: the current response node); new-plan and response blocks
-  must carry parent and name — their named plan or model node is
-  written by the component, while the block node itself is auto-named
-  after its kind: a block node's type is the block kind it records, so
-  a shell block is a shell node, and a done block becomes a done node.
-  One naming fault discards the whole batch, writes an error node, and
-  joins the shared block-correction budget (see
-  TheoryOfUnknownBlockKinds), so the model re-emits the batch with
-  corrected parameters.
-- In-batch references: a collected block may name as its parent a node
-  that an earlier new-plan or response block of the same batch
-  declares. The reference passes validation, the block node's write is
-  deferred, and writeDeferredBlockNodes records it after the
-  components have created the named node, so one response's tree
-  writes stay atomic with respect to naming. A declared name used
-  twice in one batch, or a reference to a name declared later in the
-  batch — the components write in block order, so the named node
-  would not exist yet — is a naming fault like any other.
+  process the blocks, and every block node hangs under the attempt's
+  model node: a block is the model's own act, so a header parent
+  parameter never moves it. A block node is auto-named after its kind,
+  and its type is the block kind it records, so a shell block is a
+  shell node, and a done block becomes a done node.
+- The header parent parameter serves the node placement of the kind
+  that reads it: new-plan and response read parent and name together
+  to place the plan or model node a component writes, and plan-op
+  reads parent as the optional plan entry a subtask refines. Both
+  parameters are required for new-plan and response; a missing
+  parameter, a name declared twice in one batch, or a parent absent
+  from the tree is a naming fault. One naming fault discards the whole
+  batch, writes an error node, and joins the shared block-correction
+  budget (see TheoryOfUnknownBlockKinds), so the model re-emits the
+  batch with corrected parameters. Every other kind ignores the
+  parameter, and the prompt directs the model to omit it there:
+  describing a parameter as merely ineffective invites the model to
+  keep writing it.
 - Malformed blocks and unavailable-kind blocks join the tree as error
   nodes (program author) under the current response, written by
   recordAttemptErrorNodes regardless of the correction budget: the
@@ -109,13 +108,12 @@ immutable tree, and one run owns exactly one tree.
   block-result child per block; any other shape attaches one shared
   result node under the first block. Blocks consumed by the
   BlockHandler during streaming (change) receive an applied result
-  child for the same reason. Change blocks carry no parent/name header
-  — the changes package stays untouched — and are recorded post hoc
-  with auto names; they are the one exception. A change block's node
-  content leads with its op, target, and file header, so the outline's
-  preview identifies the modification: the outline is the
-  applied-changes record, and no separate applied-change note is fed
-  back.
+  child for the same reason. Change blocks are the one kind consumed
+  during streaming: the changes package stays untouched, and the nodes
+  are recorded post hoc with auto names. A change block's node content
+  leads with its op, target, and file header, so the outline's preview
+  identifies the modification: the outline is the applied-changes
+  record, and no separate applied-change note is fed back.
 - Every round-triggering feedback — the component feedback and the
   retry feedback of a truncated or errored attempt — ends with the
   session-tree outline part, and the feedback content is queued as a
@@ -152,15 +150,18 @@ tree; each round's feedback ends with its outline, so the whole
 session's structure stays visible.
 
 **Rules:**
-- Any block kind's opening header may carry an optional parent
-  parameter (parent=<node-name>): the block node is recorded under that
-  node. Without it, the block is recorded under the current round's
-  response node.
-- A block may reference a parent node that an earlier new-plan or
-  response block of the same response declares: the program records
-  such a block once that node exists.
-- new-plan and response blocks MUST carry both parent and name
-  parameters (parent=<node-name>&name=<unique-name>).
+- Every block parsed from the model output is recorded under that
+  output's model node. A block is the model's own act, so a header
+  parent parameter never moves it.
+- The header parent parameter is read by three kinds only: new-plan and
+  response require it together with name
+  (parent=<node-name>&name=<unique-name>) to place the named plan or
+  response node, and plan-op takes it as the optional plan entry a
+  subtask refines.
+- Every other kind — go-src, ingest, change, shell, go-test, and the
+  rest — takes only the parameters its own kind documents.
+  Omit the parent parameter there: the block node already hangs under
+  the model node that emitted it.
 - Node names are globally unique and validated by the program. A
   duplicate name or unknown parent discards the whole batch of block
   nodes and produces a System note listing the errors; re-emit the
@@ -334,34 +335,28 @@ func writeNamedTreeNodes(pctx *components.ProcessContext, typ tree.Type, prefix 
 // batch: handled blocks (consumed by the BlockHandler during streaming)
 // get auto-named nodes with an applied result child; collected blocks
 // are pre-validated — one naming fault discards the whole batch, writes
-// an error node, and returns the naming errors. A block node's type and
-// auto name follow the block kind. The batch's new-plan and response
-// blocks declare named nodes the components will create: a collected
-// block may reference such a name as its parent, so its node write is
-// deferred — deferredIndexes lists those blocks' indexes into
-// collected, their names stay empty, and writeDeferredBlockNodes fills
-// both after the components have run. The returned names align with
-// collected by index. See TheoryOfSessionTree.
+// an error node, and returns the naming errors. Every block node hangs
+// under the attempt's model node: a block is the model's own act, so a
+// header parent parameter never moves it. The parameter serves the node
+// placement of its own kind: new-plan and response read parent and name
+// together, plan-op reads parent as the plan entry a subtask refines.
+// A block node's type and auto name follow the block kind. The returned
+// names align with collected by index. See TheoryOfSessionTree.
 func writeBlockNodes(
 	tr *tree.Tree,
 	currentResponse string,
 	handled, collected []blocks.Block,
 ) (
 	collectedNames []string,
-	deferredIndexes []int,
 	namingErrs []string,
 	newTr *tree.Tree,
 ) {
 	if tr == nil {
-		return nil, nil, nil, tr
+		return nil, nil, tr
 	}
-	// Validation runs against the pre-batch tree plus the names the
-	// batch's own earlier blocks declare. A reference to a name declared
-	// later in the batch fails, because the components write in block
-	// order and the named node would not exist yet.
 	declared := make(map[string]bool)
 	for _, block := range collected {
-		if err := validateBlockParent(tr, currentResponse, block, declared); err != nil {
+		if err := validateBlockParent(tr, block); err != nil {
 			namingErrs = append(namingErrs, err.Error())
 		}
 		if block.Kind != "new-plan" && block.Kind != "response" {
@@ -382,12 +377,12 @@ func writeBlockNodes(
 			"session-tree naming errors discarded the whole block batch:\n"+strings.Join(namingErrs, "\n")); err == nil {
 			tr = next
 		}
-		return nil, nil, namingErrs, tr
+		return nil, namingErrs, tr
 	}
 	cur := tr
 	for _, block := range handled {
 		var name string
-		cur, name = writeBlockNode(cur, parentAttribute(block, currentResponse), block)
+		cur, name = writeBlockNode(cur, currentResponse, block)
 		if name == "" {
 			continue
 		}
@@ -397,18 +392,11 @@ func writeBlockNodes(
 	}
 	names := make([]string, len(collected))
 	for i, block := range collected {
-		parent := parentAttribute(block, currentResponse)
-		if _, ok := cur.Node(parent); !ok {
-			// The parent names a node an earlier block of the batch will
-			// create: defer the node write until the components have run.
-			deferredIndexes = append(deferredIndexes, i)
-			continue
-		}
 		var name string
-		cur, name = writeBlockNode(cur, parent, block)
+		cur, name = writeBlockNode(cur, currentResponse, block)
 		names[i] = name
 	}
-	return names, deferredIndexes, nil, cur
+	return names, nil, cur
 }
 
 // blockNodeContent renders a block node's tree content. A change block
@@ -451,40 +439,27 @@ func writeBlockNode(tr *tree.Tree, parent string, block blocks.Block) (*tree.Tre
 	return next, name
 }
 
-// parentAttribute resolves a block's parent node: the header's parent
-// parameter when present, otherwise the current response node. See
+// validateBlockParent checks one block's session-tree placement: every
+// block node hangs under the attempt's model node, so only a new-plan
+// or response block needs a placement check — it must carry both parent
+// and name, and the parent must exist in the tree. See
 // TheoryOfSessionTree.
-func parentAttribute(block blocks.Block, currentResponse string) string {
-	if parent := block.Attributes["parent"]; parent != "" {
-		return parent
-	}
-	return currentResponse
-}
-
-// validateBlockParent checks one block's session-tree placement: the
-// parent (after defaulting) must exist in the tree, or be a name an
-// earlier block of the same batch declares (declared); new-plan and
-// response blocks must carry both parent and name. See
-// TheoryOfSessionTree.
-func validateBlockParent(tr *tree.Tree, currentResponse string, block blocks.Block, declared map[string]bool) error {
+func validateBlockParent(tr *tree.Tree, block blocks.Block) error {
 	switch block.Kind {
 	case "new-plan", "response":
-		if block.Attributes["parent"] == "" {
+		parent := block.Attributes["parent"]
+		if parent == "" {
 			return fmt.Errorf("block kind %q (boundary %q) needs a parent header parameter", block.Kind, block.Boundary)
 		}
 		if block.Attributes["name"] == "" {
 			return fmt.Errorf("block kind %q (boundary %q) needs a name header parameter", block.Kind, block.Boundary)
 		}
+		if _, ok := tr.Node(parent); !ok {
+			return fmt.Errorf("block kind %q (boundary %q) names parent %q, which does not exist in the session tree",
+				block.Kind, block.Boundary, parent)
+		}
 	}
-	parent := parentAttribute(block, currentResponse)
-	if _, ok := tr.Node(parent); ok {
-		return nil
-	}
-	if declared[parent] {
-		return nil
-	}
-	return fmt.Errorf("block kind %q (boundary %q) names parent %q, which does not exist in the session tree",
-		block.Kind, block.Boundary, parent)
+	return nil
 }
 
 // writeBlockResultNodes attaches block-result nodes to the component
@@ -531,38 +506,6 @@ func blockNodeName(originalIndex int, collectedNames []string) string {
 		return ""
 	}
 	return collectedNames[originalIndex]
-}
-
-// writeDeferredBlockNodes writes the deferred block nodes after the
-// components have run: a deferred block's parent names a node that an
-// earlier block of its batch created, which exists only once the
-// component has written it. Each write takes a fresh auto name, and
-// names is filled in place so the block-result nodes can attach. See
-// TheoryOfSessionTree.
-func writeDeferredBlockNodes(
-	tr *tree.Tree,
-	currentResponse string,
-	collected []blocks.Block,
-	names []string,
-	deferredIndexes []int,
-) *tree.Tree {
-	if tr == nil || len(deferredIndexes) == 0 {
-		return tr
-	}
-	cur := tr
-	for _, i := range deferredIndexes {
-		if i < 0 || i >= len(collected) || i >= len(names) {
-			continue
-		}
-		block := collected[i]
-		var name string
-		cur, name = writeBlockNode(cur, parentAttribute(block, currentResponse), block)
-		if name == "" {
-			continue
-		}
-		names[i] = name
-	}
-	return cur
 }
 
 // joinTextParts concatenates the Text parts verbatim; the callers
@@ -756,23 +699,21 @@ func renderModelContent(state generators.State, sinceCount int) string {
 // message node carrying the attempt's reasoning trace (when any), the
 // model node under the current attempt node (the attempt's model-role
 // content with every part kind rendered), one summary node per summary
-// body, and the block batch (handled plus collected). Blocks whose
-// parent names a node an earlier block of the batch creates are
-// deferred: their collected indexes return to the caller, and
-// writeDeferredBlockNodes writes their nodes after the components have
-// run. On a naming fault the batch is discarded, the error node
-// recorded, the errors stored for the shared correction decision, and
-// the returned names are nil. Every tree write ends with a full-tree
-// yield, so the consumer sees the attempt's session nodes the moment
-// they exist. See TheoryOfSessionTree and TheoryOfLoopEvents.
+// body, and the block batch (handled plus collected), whose nodes all
+// hang under the model node. On a naming fault the batch is discarded,
+// the error node recorded, the errors stored for the shared correction
+// decision, and the returned names are nil. Every tree write ends with
+// a full-tree yield, so the consumer sees the attempt's session nodes
+// the moment they exist. See TheoryOfSessionTree and
+// TheoryOfLoopEvents.
 func (ls *loopState) recordAttemptTree(
 	phaseState generators.State,
 	attemptBase int,
 	summaries []string,
 	handled, collected []blocks.Block,
-) (collectedNames []string, deferredIndexes []int) {
+) (collectedNames []string) {
 	if ls.sessionTree == nil {
-		return nil, nil
+		return nil
 	}
 	// The attempt's reasoning trace is its own thoughts message node:
 	// the model node carries answer content, and the trace joins the
@@ -783,25 +724,28 @@ func (ls *loopState) recordAttemptTree(
 	next, responseName, err := ls.sessionTree.WriteAuto(ls.attemptParent(), "model", tree.TypeModel, tree.AuthorModel, renderModelContent(phaseState, attemptBase))
 	if err != nil {
 		ls.writeEventNode("run-error", fmt.Sprintf("session tree: response node not written: %v", err))
-	} else {
-		ls.sessionTree = next
-		ls.currentResponse = responseName
-		for _, summary := range summaries {
-			if snext, _, serr := ls.sessionTree.WriteAuto(responseName, "summary", tree.TypeSummary, tree.AuthorModel, summary); serr == nil {
-				ls.sessionTree = snext
-			}
+		// A block node hangs under the model node of its own response.
+		// Without that node the blocks have no place: attaching them to
+		// an earlier round's model node would misattribute them.
+		return nil
+	}
+	ls.sessionTree = next
+	ls.currentResponse = responseName
+	for _, summary := range summaries {
+		if snext, _, serr := ls.sessionTree.WriteAuto(responseName, "summary", tree.TypeSummary, tree.AuthorModel, summary); serr == nil {
+			ls.sessionTree = snext
 		}
 	}
-	names, deferred, namingErrs, blockTree := writeBlockNodes(ls.sessionTree, ls.currentResponse, handled, collected)
+	names, namingErrs, blockTree := writeBlockNodes(ls.sessionTree, ls.currentResponse, handled, collected)
 	if len(namingErrs) > 0 {
 		ls.namingErrs = namingErrs
 		ls.sessionTree = blockTree
 		ls.emitTree()
-		return nil, nil
+		return nil
 	}
 	ls.sessionTree = blockTree
 	ls.emitTree()
-	return names, deferred
+	return names
 }
 
 // recordFailedAttemptTree writes a failed attempt's produced content to
