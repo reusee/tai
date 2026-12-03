@@ -25,9 +25,10 @@ immutable tree, and one run owns exactly one tree.
 - One run, one tree. A fresh Run builds the tree under the tree's
   root; a continued Run — a goal loop — receives SessionTreeContinuation
   (dscope-provided; the zero default opens a fresh tree) carrying the
-  run's tree and the loop node the runner prepared, and writes every
-  session node of the loop under that node, so each loop is one child
-  (tree.TypeLoop) of the run's single tree. The session root — the
+  goal's tree and the loop node the runner prepared, and writes every
+  session node of the loop under that node, so each loop node
+  (tree.TypeLoop) hangs under its run node in the goal's single tree
+  (see TheoryOfGoalRuns). The session root — the
   tree's root for a fresh run, the loop node for a continued one —
   anchors the session's own nodes: writeInitialSystemNode writes the
   system node (program author, content = the initial state's system
@@ -137,9 +138,9 @@ immutable tree, and one run owns exactly one tree.
 - The run's Result carries the final session tree, so callers outside
   the loop — a review pass, a display front-end — extract subtree
   projections from it (see tree.TheoryOfSubtree). In goal mode every
-  loop writes into the run's one tree under its loop node and returns
+  loop writes into the goal's one tree under its loop node and returns
   the evolved tree; the runner adopts it, and GoalResult.Tree carries
-  the whole run's tree.
+  the whole goal's tree, runs and loops nested (see TheoryOfGoalRuns).
 `
 
 const SessionTreeSystemPrompt = `

@@ -18,9 +18,10 @@ GoModuleCommand is the default command inside a Go module (see
 TheoryOfCommandAutoDetection): it selects the Go parts provider
 (gotools.PartsProvider), whose load-failure fallback serves the raw-file
 context instead of failing (see gotools.TheoryOfGoLoadFallback), and
-always runs goal mode (pipeline.GoalRun) — the goal-loop mechanism, its
-done-block exit, and the feedback-and-summaries transfer live in
-pipeline.TheoryOfGoalMode and are not repeated here. The system prompt
+always runs goal mode (pipeline.GoalRun) — the goal's repeated independent
+runs, its runs' goal loops, the done-block exit, and the feedback-and-summaries
+transfer live in pipeline.TheoryOfGoalRuns and pipeline.TheoryOfGoalMode and
+are not repeated here. The system prompt
 is forked through pipeline.GoalSystemPromptText, which composes the codes
 base prompt — introduced only when the task decision judges the session's
 task a programming task (see pipeline.TheoryOfTaskDecision) — the goal

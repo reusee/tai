@@ -177,7 +177,7 @@ Dynamic Plan tab theory (cmd/tai):
   never moves the other.
 - The Plan tab opens when the plan root first appears in the session tree
   and closes when the loop ends: a newer loop node means a new loop, whose
-  plan is its own, and the run's end closes the last loop's tab as well. No
+  plan is its own, and the session's end closes the tab as well. No
   plan carries across loops, so the tab never shows another loop's work.
 - The left status states the plan's progress as "done D / pending P": the
   entries carrying a done mark over the entries still carrying work, counted

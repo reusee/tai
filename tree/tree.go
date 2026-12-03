@@ -64,7 +64,7 @@ tree theory: writes and transforms on immutable path-copying trees.
   classifies the node, the name marks its kind. There is no separate
   category field — the prefix is part of the type and Type.Prefix derives
   it — so the write surface, merge identity, and chronology stay type-only.
-  The prefixes are structure (root, loop, attempt, goal, plan), message
+  The prefixes are structure (root, run, loop, attempt, goal, plan), message
   (system, user, model, finish, thoughts, done, abort — finish and thoughts
   carry the model output's finish reason and reasoning trace), event (one
   subtype per recorded occurrence: generator, usage, truncated, retry,
@@ -72,14 +72,16 @@ tree theory: writes and transforms on immutable path-copying trees.
   idle, run-error, context, api_error), block (block-result, summary, and
   the block kinds: a block node's type is BlockType(kind), so a shell block
   is block::shell, and a kind the program has never seen forms
-  block::<kind> dynamically), decision (task — one run's task decision,
+  block::<kind> dynamically), decision (task — one session's task decision,
   whose input, output, and verdict children carry the judgment's request,
   the model's output, and the verdict with its basis), and error. Every
   event subtype's name equals
   the event node name prefix the pipeline writes, so typed event nodes
   carry their kind in their names. A plan node is structure, not message:
-  the plan tree is the flow definition of a loop. Summary is a block kind:
-  it records the response's summary block, not a message.
+  the plan tree is the flow definition of a loop. A run node groups the
+  loops of one goal run, so the tree attributes every occurrence to its
+  run and its loop. Summary is a block kind: it records the response's
+  summary block, not a message.
 - Type.Emoji supplies the display glyphs of user-facing trees. The
   glyph is keyed by the type's first part — its prefix — so every type
   of one family (structure, message, event, block, decision, error) carries
@@ -169,11 +171,12 @@ const (
 )
 
 const (
-	// TypeDecisionTask marks one run's task decision: the judgment that
-	// selects whether the codes base prompt enters the system prompt. Its
-	// children carry the request's input, the decision model's output, and
-	// the verdict with its basis. It is a run-level record, written once per
-	// run. See pipeline.TheoryOfTaskDecision.
+	// TypeDecisionTask marks one session's task decision: the judgment
+	// that selects whether the codes base prompt enters the system prompt.
+	// Its children carry the request's input, the decision model's output,
+	// and the verdict with its basis. A fresh run writes it once; a goal
+	// writes it once before its first run and forks it into every loop.
+	// See pipeline.TheoryOfTaskDecision and pipeline.TheoryOfGoalRuns.
 	TypeDecisionTask Type = "decision::task"
 	// TypeDecisionInput carries the decision request's input: its system
 	// prompt, its declared criterion function, and the user message it
@@ -188,6 +191,11 @@ const (
 
 // TypeError marks a recorded error. See TheoryOfTree.
 const TypeError Type = "error::error"
+
+// TypeRun marks one goal run: the node grouping the loops of one run in a
+// goal's session tree. A goal repeats runs, and each run owns the loops
+// nested under its run node. See pipeline.TheoryOfGoalRuns.
+const TypeRun Type = "structure::run"
 
 // BlockType returns the type of a block node of the given block kind: the
 // kind's structured type in the block family. A block node's type is the

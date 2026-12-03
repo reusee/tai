@@ -458,7 +458,6 @@ func TestWriteBlockNodesInBatchReferences(t *testing.T) {
 }
 
 func TestRunGoalCarriesOneSessionTree(t *testing.T) {
-	responses := []string{"loop one", "loop two"}
 	calls := 0
 	res := RunGoal(context.Background(), GoalOptions{
 		Output: &strings.Builder{},
@@ -472,44 +471,64 @@ func TestRunGoalCarriesOneSessionTree(t *testing.T) {
 			}
 			// The loop writes its response node under the continuation
 			// parent and returns the evolved tree.
-			next, _, err := continuation.Tree.WriteAuto(continuation.Parent, "model", tree.TypeModel, tree.AuthorModel, responses[calls-1])
+			next, _, err := continuation.Tree.WriteAuto(continuation.Parent, "model", tree.TypeModel, tree.AuthorModel, fmt.Sprintf("loop %d", calls))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if calls == 1 {
-				return Result{SessionTree: next}, nil, nil
+				// The first loop declares done with applied changes, so
+				// the run continues into its verification loop.
+				result := doneWithChangesResult()
+				result.SessionTree = next
+				return result, nil, nil
 			}
-			// The second loop emits the done block without changes: the
-			// run's only exit. See TheoryOfGoalMode.
+			// Every later loop emits a change-free done block: the first
+			// run ends after its second loop, and the second run's single
+			// done loop settles the goal. See TheoryOfGoalRuns.
 			result := doneResult()
 			result.SessionTree = next
 			return result, nil, nil
 		},
 	})
-	if calls != 2 {
-		t.Fatalf("ran %d loops, want 2", calls)
+	if calls != 3 {
+		t.Fatalf("ran %d loops, want 3: a two-loop run and a one-loop run", calls)
 	}
 	if res.Tree == nil {
-		t.Fatal("expected the goal result to carry the run's one tree")
+		t.Fatal("expected the goal result to carry the goal's one tree")
 	}
-	// Each loop is a loop-N child of the root, and each loop's session
-	// nodes hang under its loop node.
-	loop1, ok := res.Tree.Node("loop-1")
-	if !ok || loop1.Type != tree.TypeLoop {
-		t.Fatalf("expected a loop-1 node, got ok=%v node=%+v", ok, loop1)
+	if res.RunsRun != 2 {
+		t.Fatalf("RunsRun = %d, want 2", res.RunsRun)
 	}
-	// The loop node carries its label so the display front-end's Tree
-	// tab distinguishes the loops' collapsed rows.
-	if loop1.Content != "goal loop 1" {
-		t.Fatalf("expected the loop node to carry its label, got %q", loop1.Content)
+	// Each run is a run-N child of the root, and each loop is a loop-N
+	// child of its run's node. See TheoryOfGoalRuns.
+	run1, ok := res.Tree.Node("run-1")
+	if !ok || run1.Type != tree.TypeRun {
+		t.Fatalf("expected a run-1 node, got ok=%v node=%+v", ok, run1)
 	}
-	resp1, ok := res.Tree.Node("model-1")
-	if !ok || resp1.Parent != "loop-1" || resp1.Content != "loop one" {
-		t.Fatalf("expected loop one's response node under loop-1, got ok=%v node=%+v", ok, resp1)
+	// The run node carries its label so the display front-end's Tree tab
+	// distinguishes the runs' collapsed rows.
+	if run1.Content != "goal run 1" {
+		t.Fatalf("expected the run node to carry its label, got %q", run1.Content)
 	}
-	resp2, ok := res.Tree.Node("model-2")
-	if !ok || resp2.Parent != "loop-2" || resp2.Content != "loop two" {
-		t.Fatalf("expected loop two's response node under loop-2, got ok=%v node=%+v", ok, resp2)
+	for name, parent := range map[string]string{
+		"loop-1": "run-1",
+		"loop-2": "run-1",
+		"loop-3": "run-2",
+	} {
+		n, ok := res.Tree.Node(name)
+		if !ok || n.Type != tree.TypeLoop || n.Parent != parent {
+			t.Fatalf("expected %s under %s, got ok=%v node=%+v", name, parent, ok, n)
+		}
+	}
+	// Each loop's session nodes hang under its loop node.
+	for _, want := range []struct{ model, loop, content string }{
+		{"model-1", "loop-1", "loop 1"},
+		{"model-3", "loop-3", "loop 3"},
+	} {
+		n, ok := res.Tree.Node(want.model)
+		if !ok || n.Parent != want.loop || n.Content != want.content {
+			t.Fatalf("expected %s under %s, got ok=%v node=%+v", want.model, want.loop, ok, n)
+		}
 	}
 }
 

@@ -75,10 +75,15 @@ func TestRunGoalContextExceededFeedsNextLoop(t *testing.T) {
 		t.Fatal("goal should be achieved")
 	}
 	// Two context-exceeded handoffs count toward the consecutive-error
-	// bound but leave room for the run to continue and confirm the
-	// goal. See TheoryOfContextExceededHandoff.
-	if calls != 4 {
-		t.Fatalf("expected 4 loops (2 handoffs, done + verification), got %d", calls)
+	// bound but leave room for the run to continue and confirm its own
+	// goal; the four-loop run then hands the decision to a fresh run,
+	// whose single done loop settles the goal. See
+	// TheoryOfContextExceededHandoff and TheoryOfGoalRuns.
+	if calls != 5 {
+		t.Fatalf("expected 5 loops (2 handoffs, done, verification, fresh run), got %d", calls)
+	}
+	if result.RunsRun != 2 {
+		t.Fatalf("RunsRun = %d, want 2", result.RunsRun)
 	}
 	if !strings.Contains(string(feedbacks[1]), "maximum context length") || !strings.Contains(string(feedbacks[1]), "handoff notes") {
 		t.Fatalf("the handoff feedback must carry the error and the handoff notes, got %q", feedbacks[1])

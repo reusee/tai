@@ -33,11 +33,6 @@ func doneWithChangesResult() Result {
 	return ret
 }
 
-// TestRunGoalRotatesReviewModelsPerReviewLoop verifies the review-model
-// rotation across the review phase: the first loop after a done declaration
-// runs on the first review model, every later review-phase loop takes the
-// next model whether or not it declares done, and the selection wraps
-// around to the first model after the last. See TheoryOfGoalReviewModel.
 func TestRunGoalRotatesReviewModelsPerReviewLoop(t *testing.T) {
 	calls := 0
 	var reviewModels []string
@@ -68,20 +63,22 @@ func TestRunGoalRotatesReviewModelsPerReviewLoop(t *testing.T) {
 	if !result.Achieved {
 		t.Fatal("goal must be achieved by the final change-free done loop")
 	}
-	if calls != 5 {
-		t.Fatalf("ran %d loops, want 5", calls)
+	// A five-loop run made changes before its done loop, so the goal
+	// hands the decision to a fresh run, whose single done loop settles
+	// the goal. The fresh run starts with no review phase, so it runs on
+	// the default model. See TheoryOfGoalRuns.
+	if calls != 6 {
+		t.Fatalf("ran %d loops, want 6", calls)
 	}
-	want := []string{"", "review-a", "review-b", "review-a", "review-b"}
+	if result.RunsRun != 2 {
+		t.Fatalf("RunsRun = %d, want 2", result.RunsRun)
+	}
+	want := []string{"", "review-a", "review-b", "review-a", "review-b", ""}
 	if !slices.Equal(reviewModels, want) {
 		t.Fatalf("review models = %v, want %v", reviewModels, want)
 	}
 }
 
-// TestRunGoalAbandonedLoopKeepsReviewModel verifies that a review-phase
-// loop abandoned by the first-attempt policy does not advance the
-// review-model rotation: the retrying loop runs on the same review model,
-// and only a normally completed loop steps the selection. See
-// TheoryOfGoalReviewModel.
 func TestRunGoalAbandonedLoopKeepsReviewModel(t *testing.T) {
 	calls := 0
 	var reviewModels []string
@@ -114,10 +111,13 @@ func TestRunGoalAbandonedLoopKeepsReviewModel(t *testing.T) {
 	if !result.Achieved {
 		t.Fatal("goal must be achieved by the final change-free done loop")
 	}
-	if calls != 4 {
-		t.Fatalf("ran %d loops, want 4", calls)
+	// The four-loop run hands the decision to a fresh run, whose single
+	// done loop settles the goal on the default model. See
+	// TheoryOfGoalRuns.
+	if calls != 5 {
+		t.Fatalf("ran %d loops, want 5", calls)
 	}
-	want := []string{"", "review-a", "review-a", "review-b"}
+	want := []string{"", "review-a", "review-a", "review-b", ""}
 	if !slices.Equal(reviewModels, want) {
 		t.Fatalf("review models = %v, want %v", reviewModels, want)
 	}
@@ -145,13 +145,19 @@ func TestRunGoalConfirmsDoneAfterVerificationLoop(t *testing.T) {
 		},
 	})
 	if !result.Achieved {
-		t.Fatal("goal must be achieved when the verification loop emits a change-free done block")
+		t.Fatal("goal must be achieved when a one-loop run emits a change-free done block")
 	}
-	if result.LoopsRun != 2 {
-		t.Fatalf("ran %d loops, want 2", result.LoopsRun)
+	// The two-loop run made changes before its done loop, so the goal
+	// hands the decision to a fresh run whose single done loop settles
+	// it. See TheoryOfGoalRuns.
+	if result.RunsRun != 2 {
+		t.Fatalf("RunsRun = %d, want 2", result.RunsRun)
 	}
-	if len(feedbacks) != 2 {
-		t.Fatalf("got %d generate calls, want 2", len(feedbacks))
+	if result.LoopsRun != 3 {
+		t.Fatalf("ran %d loops, want 3", result.LoopsRun)
+	}
+	if len(feedbacks) != 3 {
+		t.Fatalf("got %d generate calls, want 3", len(feedbacks))
 	}
 	if feedbacks[0] != "" {
 		t.Fatalf("first loop feedback = %q, want empty", feedbacks[0])
@@ -162,11 +168,19 @@ func TestRunGoalConfirmsDoneAfterVerificationLoop(t *testing.T) {
 	if !strings.Contains(string(feedbacks[1]), "Verification is the primary work") {
 		t.Fatalf("verification loop feedback must state that verification is the primary work, got %q", feedbacks[1])
 	}
+	// The fresh run starts from the initial context alone. See
+	// TheoryOfGoalRuns.
+	if feedbacks[2] != "" {
+		t.Fatalf("the fresh run's feedback = %q, want empty", feedbacks[2])
+	}
 	if reviewModels[0] != "" {
 		t.Fatalf("first loop review model = %q, want empty: the declaring loop runs on the default model", reviewModels[0])
 	}
 	if reviewModels[1] != "review-model" {
 		t.Fatalf("verification loop review model = %q, want \"review-model\"", reviewModels[1])
+	}
+	if reviewModels[2] != "" {
+		t.Fatalf("the fresh run's review model = %q, want empty", reviewModels[2])
 	}
 	if !strings.Contains(output.String(), "Goal Achieved") {
 		t.Fatal("output must report the achieved goal")
@@ -192,10 +206,6 @@ func TestRunGoalCarriesErrorFeedback(t *testing.T) {
 	}
 }
 
-// TestRunGoalFirstAttemptAbandonedRetriesNextLoop verifies that an
-// abandonment reaches the next loop as ordinary corrective feedback: the
-// runner folds the error and the next loop retries the whole task from
-// scratch. See TheoryOfFirstAttemptAbandonment and TheoryOfGoalMode.
 func TestRunGoalFirstAttemptAbandonedRetriesNextLoop(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback
@@ -212,14 +222,20 @@ func TestRunGoalFirstAttemptAbandonedRetriesNextLoop(t *testing.T) {
 			return doneResult(), nil, nil
 		},
 	})
-	if calls != 2 {
-		t.Fatalf("ran %d loops, want 2: the abandoned loop must be retried by the next loop", calls)
+	// The abandoned loop is retried by the next loop of the same run; the
+	// two-loop run then hands the decision to a fresh run, whose single
+	// done loop settles the goal. See TheoryOfGoalRuns.
+	if calls != 3 {
+		t.Fatalf("ran %d loops, want 3: the abandoned loop must be retried by the next loop", calls)
 	}
 	if !result.Achieved {
 		t.Fatal("the retrying loop must achieve the goal")
 	}
 	if !strings.Contains(string(feedbacks[1]), "first attempt abandoned") {
 		t.Fatalf("the retrying loop's feedback must carry the abandonment, got %q", feedbacks[1])
+	}
+	if feedbacks[2] != "" {
+		t.Fatalf("the fresh run's feedback = %q, want empty", feedbacks[2])
 	}
 }
 
@@ -231,14 +247,14 @@ func TestRunGoalCarriesPreviousLoopSummaries(t *testing.T) {
 		Generate: func(ctx context.Context, _ int, feedback GoalFeedback, s GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
 			calls++
 			summaries = append(summaries, s)
-			if calls == 1 {
+			switch calls {
+			case 1:
 				return Result{}, []AttemptStat{
 					{Attempt: 1, Summary: "explored the parser"},
 					{Attempt: 2},
 					{Attempt: 3, Summary: "fixed the boundary bug"},
 				}, errors.New("api down")
-			}
-			if calls == 2 {
+			case 2:
 				// The declaring loop carries applied changes; a done
 				// block without changes would end the run directly. See
 				// TheoryOfGoalMode.
@@ -247,8 +263,10 @@ func TestRunGoalCarriesPreviousLoopSummaries(t *testing.T) {
 			return doneResult(), nil, nil
 		},
 	})
-	if calls != 3 {
-		t.Fatalf("ran %d loops, want 3", calls)
+	// The three-loop run hands the decision to a fresh run, whose single
+	// done loop settles the goal. See TheoryOfGoalRuns.
+	if calls != 4 {
+		t.Fatalf("ran %d loops, want 4", calls)
 	}
 	if len(summaries[0]) != 0 {
 		t.Fatalf("first loop must see no summaries, got %v", summaries[0])
@@ -262,6 +280,11 @@ func TestRunGoalCarriesPreviousLoopSummaries(t *testing.T) {
 	}
 	if len(summaries[2]) != 2 {
 		t.Fatalf("verification loop must still see 2 summaries, got %d", len(summaries[2]))
+	}
+	// The fresh run inherits no summaries: runs share no prompt material.
+	// See TheoryOfGoalRuns.
+	if len(summaries[3]) != 0 {
+		t.Fatalf("the fresh run must see no summaries, got %v", summaries[3])
 	}
 }
 
@@ -315,9 +338,13 @@ func TestRunGoalDiskChangeHandoffFeedsNextLoop(t *testing.T) {
 	}
 	// The disk-change handoff must not count toward the consecutive-error
 	// bound: two handoffs plus one ordinary error leave room for the run
-	// to continue and confirm the goal.
-	if calls != 5 {
-		t.Fatalf("expected 5 loops (2 handoffs, 1 error, done + verification), got %d", calls)
+	// to confirm its own goal, and the fresh run's single done loop then
+	// settles the goal. See TheoryOfGoalRuns.
+	if calls != 6 {
+		t.Fatalf("expected 6 loops (2 handoffs, 1 error, done, verification, fresh run), got %d", calls)
+	}
+	if result.RunsRun != 2 {
+		t.Fatalf("RunsRun = %d, want 2", result.RunsRun)
 	}
 	if !strings.Contains(string(feedbacks[1]), "a.go") || !strings.Contains(string(feedbacks[1]), "handoff notes") {
 		t.Fatalf("the handoff feedback must carry the disk change and the handoff notes, got %q", feedbacks[1])
@@ -342,8 +369,10 @@ func TestRunGoalParseErrorsOverturnDoneDeclaration(t *testing.T) {
 					},
 				}, nil, nil
 			}
-			if calls == 4 {
-				// The change-free done block ends the run.
+			if calls >= 4 {
+				// The change-free done block ends the run, and the fresh
+				// run's own done loop settles the goal. See
+				// TheoryOfGoalRuns.
 				return doneResult(), nil, nil
 			}
 			// The declaring loops carry applied changes; a done block
@@ -358,17 +387,13 @@ func TestRunGoalParseErrorsOverturnDoneDeclaration(t *testing.T) {
 	// Loop 1 declares done with changes, loop 2's parse errors force a
 	// re-emit before any completion, loop 3 declares again with
 	// changes, loop 4 emits the change-free done block that ends the
-	// run.
-	if calls != 4 {
-		t.Fatalf("ran %d loops, want 4", calls)
+	// run, and loop 5 is the fresh run's single done loop that settles
+	// the goal.
+	if calls != 5 {
+		t.Fatalf("ran %d loops, want 5", calls)
 	}
 }
 
-// TestRunGoalChangeFreeLoopWithoutDoneContinues verifies the corrected
-// termination rule: a loop that applied no change blocks and emitted no
-// done block is a model output failure, not a terminal state — the run
-// continues with corrective feedback into a fresh loop, and the done
-// block remains the only run exit. See TheoryOfGoalMode.
 func TestRunGoalChangeFreeLoopWithoutDoneContinues(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback
@@ -384,8 +409,11 @@ func TestRunGoalChangeFreeLoopWithoutDoneContinues(t *testing.T) {
 			return doneResult(), nil, nil
 		},
 	})
-	if calls != 2 {
-		t.Fatalf("ran %d loops, want 2: the silent loop must continue into the next loop", calls)
+	// The silent loop continues into the next loop of its run; the
+	// two-loop run then hands the decision to a fresh run. See
+	// TheoryOfGoalRuns.
+	if calls != 3 {
+		t.Fatalf("ran %d loops, want 3: the silent loop must continue into the next loop", calls)
 	}
 	if !result.Achieved {
 		t.Fatal("the run must end achieved on the later change-free done block")
@@ -395,13 +423,6 @@ func TestRunGoalChangeFreeLoopWithoutDoneContinues(t *testing.T) {
 	}
 }
 
-// TestRunGoalVerifiesCorrectionsUntilChangeFreeDone verifies the full
-// verify-and-correct cycle: a done declaration with changes sends the
-// next loop into verification together with the declaring loop's diff;
-// the verification loop's corrections are ordinary change blocks, so the
-// loop after them continues the review with the corrections' own diff;
-// the run ends when a loop verifies the current state, finds nothing to
-// correct, and emits a change-free done block. See TheoryOfGoalMode.
 func TestRunGoalVerifiesCorrectionsUntilChangeFreeDone(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback
@@ -424,8 +445,10 @@ func TestRunGoalVerifiesCorrectionsUntilChangeFreeDone(t *testing.T) {
 	if !result.Achieved {
 		t.Fatal("goal must be achieved after the corrections are verified")
 	}
-	if result.LoopsRun != 3 {
-		t.Fatalf("ran %d loops, want 3", result.LoopsRun)
+	// The three-loop run hands the decision to a fresh run, whose single
+	// done loop settles the goal. See TheoryOfGoalRuns.
+	if result.LoopsRun != 4 {
+		t.Fatalf("ran %d loops, want 4", result.LoopsRun)
 	}
 	if !strings.Contains(string(feedbacks[1]), "Verification is the primary work") {
 		t.Fatalf("the loop after a done-with-changes loop must carry the verification prompt, got %q", feedbacks[1])
@@ -438,6 +461,9 @@ func TestRunGoalVerifiesCorrectionsUntilChangeFreeDone(t *testing.T) {
 	}
 	if !strings.Contains(string(feedbacks[2]), "b.go") {
 		t.Fatalf("the loop after a corrections-only loop must carry the corrections' diff, got %q", feedbacks[2])
+	}
+	if feedbacks[3] != "" {
+		t.Fatalf("the fresh run's feedback = %q, want empty", feedbacks[3])
 	}
 }
 
@@ -471,14 +497,6 @@ func TestRunGoalDoneWithoutChangesEndsRun(t *testing.T) {
 	}
 }
 
-// TestRunGoalDoneIgnoredWhilePlanPending verifies the done gate on plan
-// completion: a done block emitted by a loop whose own plan still
-// carries pending entries is ignored — the run continues, the
-// declaration advances no verification state — and a later change-free
-// done block from a loop whose plan carries no pending work ends the
-// run. The ignored-done report goes to stderr (no observer is set), so
-// the feedback the next loop receives is the checked signal. See
-// TheoryOfGoalMode.
 func TestRunGoalDoneIgnoredWhilePlanPending(t *testing.T) {
 	calls := 0
 	result := RunGoal(context.Background(), GoalOptions{
@@ -501,17 +519,20 @@ func TestRunGoalDoneIgnoredWhilePlanPending(t *testing.T) {
 					RemainingBlocks: []blocks.Block{{Kind: "done", Body: "declared while pending"}},
 				}, nil, nil
 			}
-			if !strings.Contains(string(feedback), "done block was ignored") {
+			if calls == 2 && !strings.Contains(string(feedback), "done block was ignored") {
 				t.Fatalf("expected the done-gate feedback in the next loop, got %q", feedback)
 			}
 			return doneResult(), nil, nil
 		},
 	})
-	if calls != 2 {
-		t.Fatalf("ran %d loops, want 2: a done block while the plan is pending must not end the run", calls)
+	// The ignored declaration continues into the run's second loop; the
+	// two-loop run then hands the decision to a fresh run, whose single
+	// done loop settles the goal. See TheoryOfGoalRuns.
+	if calls != 3 {
+		t.Fatalf("ran %d loops, want 3: a done block while the plan is pending must not end the run", calls)
 	}
-	if result.LoopsRun != 2 {
-		t.Fatalf("LoopsRun = %d, want 2", result.LoopsRun)
+	if result.LoopsRun != 3 {
+		t.Fatalf("LoopsRun = %d, want 3", result.LoopsRun)
 	}
 	if !result.Achieved {
 		t.Fatal("the later change-free done block must mark the goal achieved")
@@ -575,12 +596,6 @@ func TestGoalReviewDiffPromptCarriesDiff(t *testing.T) {
 	}
 }
 
-// TestRunGoalDoneWithChangesDoesNotEndRun verifies the core completion
-// rule of the done mechanism: a done block emitted together with change
-// blocks never ends the run — there is no confirmation-by-repetition.
-// Each change-applying loop, done or not, is followed by a loop that
-// reads the resulting filesystem state; the run ends only when a loop
-// emits a done block and applies no change blocks. See TheoryOfGoalMode.
 func TestRunGoalDoneWithChangesDoesNotEndRun(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback
@@ -600,13 +615,18 @@ func TestRunGoalDoneWithChangesDoesNotEndRun(t *testing.T) {
 	if !result.Achieved {
 		t.Fatal("goal must be achieved by the final change-free done loop")
 	}
-	if result.LoopsRun != 3 {
-		t.Fatalf("ran %d loops, want 3: a done block with changes never ends the run", result.LoopsRun)
+	// The three-loop run hands the decision to a fresh run, whose single
+	// done loop settles the goal. See TheoryOfGoalRuns.
+	if result.LoopsRun != 4 {
+		t.Fatalf("ran %d loops, want 4: a done block with changes never ends the run", result.LoopsRun)
 	}
-	for i := 1; i < len(feedbacks); i++ {
+	for i := 1; i < 3; i++ {
 		if !strings.Contains(string(feedbacks[i]), "Verification is the primary work") {
 			t.Fatalf("loop %d feedback must carry the verification prompt, got %q", i+1, feedbacks[i])
 		}
+	}
+	if feedbacks[3] != "" {
+		t.Fatalf("the fresh run's feedback = %q, want empty", feedbacks[3])
 	}
 }
 
@@ -616,12 +636,12 @@ func TestRunGoalContinuesWhenLoopAppliesChanges(t *testing.T) {
 		Output: &bytes.Buffer{},
 		Generate: func(ctx context.Context, _ int, feedback GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
 			calls++
-			if calls == 1 {
+			switch calls {
+			case 1:
 				return Result{
 					Diffs: []changes.FileDiff{{Path: "a.go"}},
 				}, nil, nil
-			}
-			if calls == 2 {
+			case 2:
 				// The declaring loop carries applied changes; a done
 				// block without changes would end the run directly. See
 				// TheoryOfGoalMode.
@@ -630,18 +650,14 @@ func TestRunGoalContinuesWhenLoopAppliesChanges(t *testing.T) {
 			return doneResult(), nil, nil
 		},
 	})
-	// Loop 1 applies changes and continues; loop 2 declares done; loop
-	// 3 confirms.
-	if calls != 3 {
-		t.Fatalf("ran %d loops, want 3", calls)
+	// Loop 1 applies changes and continues; loop 2 declares done; loop 3
+	// confirms; the three-loop run hands the decision to loop 4, the
+	// fresh run's single done loop. See TheoryOfGoalRuns.
+	if calls != 4 {
+		t.Fatalf("ran %d loops, want 4", calls)
 	}
 }
 
-// TestRunGoalSilentVerificationLoopContinues verifies that a silent loop
-// does not end the run even when it follows a done declaration: the
-// declaration stays pending (the silent loop verified nothing), the run
-// continues with corrective feedback, and a later change-free done block
-// achieves the goal. See TheoryOfGoalMode.
 func TestRunGoalSilentVerificationLoopContinues(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback
@@ -664,8 +680,10 @@ func TestRunGoalSilentVerificationLoopContinues(t *testing.T) {
 			return doneResult(), nil, nil
 		},
 	})
-	if calls != 3 {
-		t.Fatalf("ran %d loops, want 3: the silent verification loop must continue", calls)
+	// The silent verification loop continues into its run's third loop,
+	// which then hands the decision to a fresh run. See TheoryOfGoalRuns.
+	if calls != 4 {
+		t.Fatalf("ran %d loops, want 4: the silent verification loop must continue", calls)
 	}
 	if !result.Achieved {
 		t.Fatal("the run must end achieved on the later change-free done block")
@@ -697,11 +715,15 @@ func TestRunGoalAggregatesStatsWithLoopNumbers(t *testing.T) {
 	if !result.Achieved {
 		t.Fatal("goal must be achieved")
 	}
-	if len(result.Stats) != 2 {
-		t.Fatalf("got %d stats, want 2", len(result.Stats))
+	// Three loops across two runs: the loop numbers continue across the
+	// runs, so every attempt names its goal-wide loop. See
+	// TheoryOfGoalRuns.
+	if len(result.Stats) != 3 {
+		t.Fatalf("got %d stats, want 3", len(result.Stats))
 	}
-	if result.Stats[0].Loop != 1 || result.Stats[1].Loop != 2 {
-		t.Fatalf("Loop fields = %d, %d; want 1, 2", result.Stats[0].Loop, result.Stats[1].Loop)
+	if result.Stats[0].Loop != 1 || result.Stats[1].Loop != 2 || result.Stats[2].Loop != 3 {
+		t.Fatalf("Loop fields = %d, %d, %d; want 1, 2, 3",
+			result.Stats[0].Loop, result.Stats[1].Loop, result.Stats[2].Loop)
 	}
 }
 
@@ -743,11 +765,6 @@ func TestRunGoalReportsTreeThroughObserver(t *testing.T) {
 	}
 }
 
-// TestRunGoalReviewModelStickyAfterOverturnedDeclaration verifies that
-// the review-model switch is sticky: after the first done block, the
-// loops that carry later corrections — including those following a loop
-// whose parse errors forced a re-emit — keep running on the review
-// model. See TheoryOfGoalReviewModel.
 func TestRunGoalReviewModelStickyAfterOverturnedDeclaration(t *testing.T) {
 	calls := 0
 	var reviewModels []string
@@ -764,8 +781,10 @@ func TestRunGoalReviewModelStickyAfterOverturnedDeclaration(t *testing.T) {
 					},
 				}, nil, nil
 			}
-			if calls == 4 {
-				// The change-free done block ends the run.
+			if calls >= 4 {
+				// The change-free done block ends the run, and the fresh
+				// run's own done loop settles the goal. See
+				// TheoryOfGoalRuns.
 				return doneResult(), nil, nil
 			}
 			// The declaring loops carry applied changes; a done block
@@ -776,23 +795,25 @@ func TestRunGoalReviewModelStickyAfterOverturnedDeclaration(t *testing.T) {
 	})
 	// Loop 1 declares done with changes, loop 2's parse errors force a
 	// re-emit, loop 3 declares again with changes, loop 4 emits the
-	// change-free done block that ends the run.
-	if calls != 4 {
-		t.Fatalf("ran %d loops, want 4", calls)
+	// change-free done block that ends the run, and loop 5 is the fresh
+	// run's single done loop.
+	if calls != 5 {
+		t.Fatalf("ran %d loops, want 5", calls)
 	}
 	if reviewModels[0] != "" {
 		t.Fatalf("first loop review model = %q, want empty", reviewModels[0])
 	}
-	for i, model := range reviewModels[1:] {
-		if model != "review-model" {
-			t.Fatalf("loop %d review model = %q, want \"review-model\" (the switch is sticky)", i+2, model)
+	for i := 1; i < 4; i++ {
+		if reviewModels[i] != "review-model" {
+			t.Fatalf("loop %d review model = %q, want \"review-model\" (the switch is sticky)", i+1, reviewModels[i])
 		}
+	}
+	// The fresh run starts with no review phase. See TheoryOfGoalRuns.
+	if reviewModels[4] != "" {
+		t.Fatalf("the fresh run's review model = %q, want empty", reviewModels[4])
 	}
 }
 
-// TestRunGoalPostDoneLoopsKeepDefaultModelWithoutReviewModel verifies
-// that post-done loops keep the default model when no review model is
-// configured. See TheoryOfGoalReviewModel.
 func TestRunGoalPostDoneLoopsKeepDefaultModelWithoutReviewModel(t *testing.T) {
 	calls := 0
 	var reviewModels []string
@@ -811,10 +832,12 @@ func TestRunGoalPostDoneLoopsKeepDefaultModelWithoutReviewModel(t *testing.T) {
 		},
 	})
 	if !result.Achieved {
-		t.Fatal("goal must be achieved when the verification loop emits a change-free done block")
+		t.Fatal("goal must be achieved when a run emits a change-free done block")
 	}
-	if result.LoopsRun != 2 {
-		t.Fatalf("ran %d loops, want 2", result.LoopsRun)
+	// The two-loop run hands the decision to a fresh run, whose single
+	// done loop settles the goal. See TheoryOfGoalRuns.
+	if result.LoopsRun != 3 {
+		t.Fatalf("ran %d loops, want 3", result.LoopsRun)
 	}
 	for i, model := range reviewModels {
 		if model != "" {
@@ -877,6 +900,28 @@ func TestGoalSystemPromptEconomizesRounds(t *testing.T) {
 	}
 	if !strings.Contains(GoalSystemPrompt, "independent work never needs its own round") {
 		t.Fatal("goal prompt must state that independent work belongs in the same round")
+	}
+}
+
+// TestGoalSystemPromptCarriesRunLayer verifies that the model-facing goal
+// prompt states the run layer: the goal repeats independent runs, a run
+// carries nothing from an earlier run, and the goal ends only when a run
+// consists of a single change-free done loop. The fresh-run rule must read
+// as a fact about the run's loop count, because a multi-loop run may retry
+// after an error or restate an overturned declaration, not only apply
+// changes. A prompt that taught the old single-run rule, or that attributed
+// the fresh run to applied changes alone, would mislead every session. See
+// TheoryOfGoalRuns.
+func TestGoalSystemPromptCarriesRunLayer(t *testing.T) {
+	for _, want := range []string{
+		"repeats independent runs",
+		"carries no feedback, no summaries, and no plan from an earlier run",
+		"The goal ends only when a run consists of a single done loop",
+		"takes more than one loop",
+	} {
+		if !strings.Contains(GoalSystemPrompt, want) {
+			t.Fatalf("GoalSystemPrompt must state the run layer, missing %q", want)
+		}
 	}
 }
 
@@ -967,5 +1012,140 @@ func TestGoalTheoryStatesNoProcessLevelCaches(t *testing.T) {
 	}
 	if !strings.Contains(TheoryOfGoalMode, "scope provider functions") {
 		t.Fatal("TheoryOfGoalMode must state that caches live inside scope provider functions")
+	}
+}
+
+// TestRunGoalRepeatsRunsUntilSingleDoneLoop verifies the run layer's exit
+// rule: a run that made changes reaches its change-free done loop after two
+// or more loops, which proves the changes consistent but says nothing about
+// remaining work, so the goal starts another run; the goal ends only when a
+// run consists of the single done loop that found nothing more to do. The
+// second run starts from the initial context alone, so it inherits no
+// feedback and no summaries. See TheoryOfGoalRuns.
+func TestRunGoalRepeatsRunsUntilSingleDoneLoop(t *testing.T) {
+	calls := 0
+	var feedbacks []GoalFeedback
+	var summaries []GoalLoopSummaries
+	output := &bytes.Buffer{}
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: output,
+		Generate: func(ctx context.Context, _ int, feedback GoalFeedback, s GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			feedbacks = append(feedbacks, feedback)
+			summaries = append(summaries, s)
+			if calls == 1 {
+				return doneWithChangesResult(), []AttemptStat{
+					{Attempt: 1, Summary: "work of the first run"},
+				}, nil
+			}
+			return doneResult(), nil, nil
+		},
+	})
+	if !result.Achieved {
+		t.Fatal("goal must be achieved by the second run's single done loop")
+	}
+	if calls != 3 {
+		t.Fatalf("ran %d loops, want 3: a two-loop run and a one-loop run", calls)
+	}
+	if result.RunsRun != 2 {
+		t.Fatalf("RunsRun = %d, want 2", result.RunsRun)
+	}
+	if result.LoopsRun != 3 {
+		t.Fatalf("LoopsRun = %d, want 3", result.LoopsRun)
+	}
+	// The first run's second loop inherits the first run's summary, so the
+	// assertion below measures a real transfer.
+	if len(summaries[1]) != 1 || summaries[1][0].Text != "work of the first run" {
+		t.Fatalf("the first run's second loop must see its summary, got %+v", summaries[1])
+	}
+	// The second run starts from the initial context alone. See
+	// TheoryOfGoalRuns.
+	if feedbacks[2] != "" {
+		t.Fatalf("the second run's first loop feedback = %q, want empty", feedbacks[2])
+	}
+	if len(summaries[2]) != 0 {
+		t.Fatalf("the second run's first loop must see no summaries, got %+v", summaries[2])
+	}
+	// The progress note names the fact that starts the fresh run, not a
+	// cause: a multi-loop run may retry after an error or restate an
+	// overturned declaration. See TheoryOfGoalRuns.
+	if !strings.Contains(output.String(), "took more than one loop") {
+		t.Fatalf("output must state why the goal starts another run, got %q", output.String())
+	}
+}
+
+// TestRunGoalRunNodesNestLoops verifies the goal tree's run layer: each run
+// is a run-N node under the root carrying its label, each loop is a loop-N
+// node under its run's node, and loop numbers continue across runs so every
+// loop node keeps a unique name and the display front-end numbers the loops
+// of the whole goal. See TheoryOfGoalRuns and tree.TheoryOfTree.
+func TestRunGoalRunNodesNestLoops(t *testing.T) {
+	calls := 0
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: &bytes.Buffer{},
+		Generate: func(ctx context.Context, _ int, _ GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			if calls == 1 {
+				return doneWithChangesResult(), nil, nil
+			}
+			return doneResult(), nil, nil
+		},
+	})
+	if !result.Achieved {
+		t.Fatal("goal must be achieved")
+	}
+	run1, ok := result.Tree.Node("run-1")
+	if !ok || run1.Type != tree.TypeRun || run1.Parent != "root" {
+		t.Fatalf("expected a run-1 node under the root, got ok=%v node=%+v", ok, run1)
+	}
+	if run1.Content != "goal run 1" {
+		t.Fatalf("expected the run label, got %q", run1.Content)
+	}
+	run2, ok := result.Tree.Node("run-2")
+	if !ok || run2.Type != tree.TypeRun || run2.Parent != "root" {
+		t.Fatalf("expected a run-2 node under the root, got ok=%v node=%+v", ok, run2)
+	}
+	for name, parent := range map[string]string{
+		"loop-1": "run-1",
+		"loop-2": "run-1",
+		"loop-3": "run-2",
+	} {
+		n, ok := result.Tree.Node(name)
+		if !ok || n.Type != tree.TypeLoop || n.Parent != parent {
+			t.Fatalf("expected %s under %s, got ok=%v node=%+v", name, parent, ok, n)
+		}
+	}
+}
+
+// TestRunGoalStopsAfterMaxRuns verifies the run budget: a run whose every
+// loop declares done with changes never settles — the loop budget and the
+// extra verification loop a pending declaration buys end it unachieved — so
+// the goal starts fresh runs until maxGoalRuns bounds the repetition, and
+// the goal ends unachieved with the verdict in the output. See
+// TheoryOfGoalRuns.
+func TestRunGoalStopsAfterMaxRuns(t *testing.T) {
+	output := &bytes.Buffer{}
+	calls := 0
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: output,
+		Generate: func(ctx context.Context, _ int, _ GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			return doneWithChangesResult(), nil, nil
+		},
+	})
+	if result.Achieved {
+		t.Fatal("goal must not be achieved: every loop declares done with changes")
+	}
+	if result.RunsRun != maxGoalRuns {
+		t.Fatalf("RunsRun = %d, want %d", result.RunsRun, maxGoalRuns)
+	}
+	if want := maxGoalRuns * (maxGoalIterations + 1); calls != want {
+		t.Fatalf("ran %d loops, want %d", calls, want)
+	}
+	if result.LoopsRun != calls {
+		t.Fatalf("LoopsRun = %d, want %d", result.LoopsRun, calls)
+	}
+	if !strings.Contains(output.String(), "Goal Not Achieved") {
+		t.Fatal("output must report the unachieved goal")
 	}
 }

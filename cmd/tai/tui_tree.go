@@ -18,12 +18,13 @@ Tab title status theory (cmd/tai):
   row's left side, two cells from the box's left edge, so the name never
   moves while the state changes and the eye finds the state in one place.
 - The left status is a sequence of key value segments joined with " / ":
-  "view all / loop 2 / attempt 2" on the Tree tab, "done 2 / pending 2"
-  on the Plan tab, "state generating" on the Output tab, "count 3 /
-  matches 5 / id 2" in the record browser — the matches segment appears
-  while a global search's match list is the view. A segment whose state
-  is unavailable is dropped, so the Tree tab reads "view all" alone when
-  no loop is visible.
+  "view all / run 1 / loop 3 / attempt 2" on the Tree tab, "done 2 /
+  pending 2" on the Plan tab, "state generating" on the Output tab,
+  "count 3 / matches 5 / id 2" in the record browser — the matches segment
+  appears while a global search's match list is the view. A segment whose
+  state is unavailable is dropped, so the Tree tab reads "view all" alone
+  when no loop is visible, and "run 1 / loop 3" alone when the visible
+  entry sits under no attempt.
 - The two leading cells stay untouched, keeping the title row's dim
   strike-through rule intact at the box edge. The status is an overlay
   element over the panel, derived per render like the input bar and
@@ -35,13 +36,16 @@ Tab title status theory (cmd/tai):
   bounds the record browser's status press target, so what is drawn is
   what is pressed.
 - The status per tab: the Tree tab shows the projection it renders and
-  the loop and attempt of its viewport's first entry — the node whose row
-  range contains the pane's scroll offset, walked up to its loop ancestor
-  (a loop-N node, number parsed from the name) and attempt ancestor (an
-  attempt node, number parsed from its content). The Plan tab shows the
-  done and pending entry counts. The Output tab shows the request
-  lifecycle: done, handoff, block processing, or generating. A tab with
-  no mutable state, such as the Logs tab, carries no status.
+  the run, loop, and attempt of its viewport's first entry — the node whose
+  row range contains the pane's scroll offset, walked up to its run
+  ancestor (a run-N node, number parsed from the name), loop ancestor (a
+  loop-N node, number parsed from the name), and attempt ancestor (an
+  attempt node, number parsed from its content). The run segment appears
+  only in a goal session, whose tree nests its loops under run nodes; a
+  plain session has no run ancestor and shows the loop segment alone. The
+  Plan tab shows the done and pending entry counts. The Output tab shows
+  the request lifecycle: done, handoff, block processing, or generating. A
+  tab with no mutable state, such as the Logs tab, carries no status.
 `
 
 const TheoryOfTreeTab = `
@@ -49,19 +53,21 @@ Tree tab theory (cmd/tai):
 - The Tree tab renders the session tree pipeline.Run yields: setTree
   stores the latest *tree.Tree — the same tree the pipeline writes,
   never a separately maintained copy — and the display walks it
-  depth-first from the root, so a goal run's loops appear as loop-N
-  branches and a fresh run's nodes sit directly under the root. The
-  walk always starts at the tree root, so every loop's state is
-  displayed: projections filter by type or author, never by loop, and
-  no display path reduces the view to the current loop.
+  depth-first from the root, so a goal's runs appear as run-N branches,
+  each run's loops as loop-N branches under it, and the nodes of a plain
+  session sit directly under the root. The walk always starts at the
+  tree root, so every run's and loop's state is displayed: projections
+  filter by type or author, never by run or loop, and no display path
+  reduces the view to the current run or loop.
 - The tab renders a projection of the tree, cycled with the v key or
   the Tree tab's toolbar button: all shows every node; summary the
   summary nodes; model the model-authored nodes; stream flattens the
   whole tree chronologically. The ancestor-based projections keep
   each shown node's ancestors (tree.Extract), so the outline stays
-  readable. The projection and the viewport's loop and attempt render
-  as the tab title's left status, never in its center: the title's
-  center stays the fixed name "Tree". See TheoryOfTabTitleStatus.
+  readable. The projection and the viewport's run, loop, and attempt
+  render as the tab title's left status, never in its center: the
+  title's center stays the fixed name "Tree". See
+  TheoryOfTabTitleStatus.
 - The projection defaults to the stream form when the pane's content
   column would be narrower than its structure column — the depth
   indent plus the type fragment plus the fold column. On such a pane
@@ -752,7 +758,7 @@ func (t *TUI) setTree(tr *tree.Tree) {
 	t.treeView = tr
 	// The Plan tab's lifecycle follows the tree: the tab opens when the
 	// current loop's plan root appears and closes when the loop ends or
-	// the run ends. See TheoryOfTUIDynamicPlanTab.
+	// the session ends. See TheoryOfTUIDynamicPlanTab.
 	t.syncPlanTabLocked()
 	t.mu.Unlock()
 	t.notify()
@@ -1701,25 +1707,36 @@ func (t *TUI) treeTitleStatus() string {
 	return ""
 }
 
-// treeTitleStatusOf walks n's ancestors for its loop and attempt: a
-// loop node's number comes from its loop-N name, an attempt node's
-// from its "attempt N" content. Available parts join with " / "; none
-// renders "". See TheoryOfTabTitleStatus.
+// treeTitleStatusOf walks n's ancestors for its run, loop, and attempt: a
+// run node's number comes from its run-N name, a loop node's from its
+// loop-N name, an attempt node's from its "attempt N" content. Available
+// parts join with " / "; none renders "". See TheoryOfTabTitleStatus and
+// pipeline.TheoryOfGoalRuns.
 func treeTitleStatusOf(tr *tree.Tree, n *tree.Node) string {
-	loop, attempt := 0, 0
+	run, loop, attempt := 0, 0, 0
 	cur := n
 	for {
-		if cur.Type == tree.TypeLoop && loop == 0 {
-			if num, ok := treeLoopNumberOf(cur); ok {
-				loop = num
+		switch cur.Type {
+		case tree.TypeRun:
+			if run == 0 {
+				if num, ok := treeRunNumberOf(cur); ok {
+					run = num
+				}
+			}
+		case tree.TypeLoop:
+			if loop == 0 {
+				if num, ok := treeLoopNumberOf(cur); ok {
+					loop = num
+				}
+			}
+		case tree.TypeAttempt:
+			if attempt == 0 {
+				if num, ok := attemptNumberOf(cur.Content); ok {
+					attempt = num
+				}
 			}
 		}
-		if cur.Type == tree.TypeAttempt && attempt == 0 {
-			if num, ok := attemptNumberOf(cur.Content); ok {
-				attempt = num
-			}
-		}
-		if (loop != 0 && attempt != 0) || cur.Parent == "" {
+		if (run != 0 && loop != 0 && attempt != 0) || cur.Parent == "" {
 			break
 		}
 		parent, ok := tr.Node(cur.Parent)
@@ -1728,15 +1745,17 @@ func treeTitleStatusOf(tr *tree.Tree, n *tree.Node) string {
 		}
 		cur = parent
 	}
-	switch {
-	case loop != 0 && attempt != 0:
-		return fmt.Sprintf("loop %d / attempt %d", loop, attempt)
-	case loop != 0:
-		return fmt.Sprintf("loop %d", loop)
-	case attempt != 0:
-		return fmt.Sprintf("attempt %d", attempt)
+	var segments []string
+	if run != 0 {
+		segments = append(segments, fmt.Sprintf("run %d", run))
 	}
-	return ""
+	if loop != 0 {
+		segments = append(segments, fmt.Sprintf("loop %d", loop))
+	}
+	if attempt != 0 {
+		segments = append(segments, fmt.Sprintf("attempt %d", attempt))
+	}
+	return statusText(segments...)
 }
 
 // treeLoopNumberOf parses the loop number from a loop node's loop-N
@@ -1744,6 +1763,16 @@ func treeTitleStatusOf(tr *tree.Tree, n *tree.Node) string {
 func treeLoopNumberOf(n *tree.Node) (int, bool) {
 	var num int
 	if _, err := fmt.Sscanf(n.Name, "loop-%d", &num); err == nil {
+		return num, true
+	}
+	return 0, false
+}
+
+// treeRunNumberOf parses the run number from a run node's run-N name. See
+// TheoryOfTabTitleStatus and pipeline.TheoryOfGoalRuns.
+func treeRunNumberOf(n *tree.Node) (int, bool) {
+	var num int
+	if _, err := fmt.Sscanf(n.Name, "run-%d", &num); err == nil {
 		return num, true
 	}
 	return 0, false

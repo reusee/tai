@@ -17,9 +17,13 @@ import (
 )
 
 const TheoryOfGoalMode = `
-Goal mode autonomously runs the generation pipeline for a set number of
-iterations (maxGoalIterations) until a loop emits a done block while
-applying no change blocks. Each loop is a fresh, independent generation
+Goal mode autonomously runs the generation pipeline in runs: one run repeats
+the generation loop for a set number of iterations (maxGoalIterations) until
+a loop emits a done block while applying no change blocks, and the goal
+repeats runs until a run consists of a single done loop — a run that read
+the current state, found nothing to do, and said so. This constant describes
+one run and its loops; TheoryOfGoalRuns describes how runs compose into a
+goal. Each loop is a fresh, independent generation
 session: the loop re-reads the codebase, organizes context from scratch,
 and runs the full generation pipeline (change blocks, go-test, shell,
 continue, etc.). This is crucial for unattended operation because each
@@ -97,9 +101,9 @@ carries across loops; cross-loop transfer is GoalFeedback and
 GoalLoopSummaries. Only a done block from a loop whose own plan
 carries no pending work can end the run.
 
-A change-free loop that emitted a done block achieves the goal and ends
-the run; analytical tasks that need no code changes end the same way,
-with an explicit done block. A change-free loop without a done block
+A change-free loop that emitted a done block achieves the run and ends
+it; analytical tasks that need no code changes end the same way, with
+an explicit done block. A change-free loop without a done block
 does not end the run: the combination is a model output failure — the
 loop produced neither progress nor the completion signal — and its
 plausible cause is a severe defect in that loop's own conversation
@@ -113,7 +117,8 @@ verified nothing — so the beyond-budget verification loop still runs
 when the budget ends with an unverified declaration. Parse errors take
 precedence: unapplied changes must be re-emitted before the run may
 end. The runner never fabricates a done block; when the iteration
-budget is exhausted without one, the run ends unachieved.
+budget is exhausted without one, the run ends unachieved, and the goal
+starts another run (see TheoryOfGoalRuns).
 
 Malformed blocks that cannot be corrected within the parse-error correction
 budget are reported per loop via Result.ParseErrors. Reporting makes silent
@@ -136,7 +141,8 @@ forks the accumulated list into the next loop's scope, so the model can
 reference what earlier loops established without their full transcripts.
 GoalSystemPromptText renders the summaries as an append-only section before
 the feedback, so the section's growth preserves the byte prefix across
-loops for LLM prefix caching.
+loops for LLM prefix caching. The list lives for one run: a new run starts
+with no summaries, because runs share no information.
 
 Each loop opens a fresh dscope scope: GoalLoopGenerator resolves
 GenerateWithResultWithStats from a scope rebuilt by dscope.Reset, so every
@@ -145,28 +151,33 @@ state. The pipeline holds no process-level caches: all caches, such as loaded
 packages and parsed ASTs, live inside scope provider functions.
 
 Each loop's session nodes and the generation loop's own event nodes
-hang under its loop-N node in the run's one session tree, so the tree
-position attributes every occurrence to its loop (see
-TheoryOfLoopEvents). The runner accumulates the attempt statistics of
-every loop — with AttemptStat.Loop set to the loop number — into
-GoalResult.Stats, so a caller can review the entire process in a single
-view: token usage, durations, and attempt summaries across all loops,
-with the Loop field identifying which goal loop produced each attempt.
-One run owns one session tree: before each loop the runner writes a
-loop-N node (tree.TypeLoop) under the tree's root and passes the run
-tree with the node into the loop's scope as SessionTreeContinuation;
-the loop writes every session node under its loop node and returns the
-evolved tree in Result.SessionTree, which the runner adopts as the run
-tree. GoalResult.Tree carries the whole run's tree, and callers extract
-per-loop subtree projections from it (see TheoryOfSessionTree and
+hang under its loop-N node, which the runner writes under the current
+run node, so the tree position attributes every occurrence to its loop
+and its run (see TheoryOfLoopEvents and TheoryOfGoalRuns). The runner
+accumulates the attempt statistics of every loop — with AttemptStat.Loop
+set to the loop's goal-wide number — into GoalResult.Stats, so a caller
+can review the entire process in a single view: token usage, durations,
+and attempt summaries across all runs and loops, with the Loop field
+identifying which goal loop produced each attempt.
+The goal owns one session tree: before each run the runner writes a
+run-N node (tree.TypeRun) under the tree's root, before each loop it
+writes a loop-N node (tree.TypeLoop) under the run's node, and it passes
+the tree with the loop node into the loop's scope as
+SessionTreeContinuation; the loop writes every session node under its
+loop node and returns the evolved tree in Result.SessionTree, which the
+runner adopts as the goal tree. GoalResult.Tree carries the whole goal's
+tree, and callers extract per-run and per-loop subtree projections from
+it (see TheoryOfGoalRuns, TheoryOfSessionTree and
 tree.TheoryOfSubtree).
 
 RunGoal is the plain implementation so tests exercise the loop logic with
 fake per-loop generators; Module.GoalRun is the dscope provider that
-injects the scope-backed per-loop generator. Generation streams to
-os.Stdout so a TUI's state decorators capture the output without
+injects the scope-backed per-loop generator. RunGoal repeats runs until a
+run consists of a single done loop (see TheoryOfGoalRuns), and owns the
+goal's one session tree and its one recording session. Generation streams
+to os.Stdout so a TUI's state decorators capture the output without
 duplication. Verdicts and failure notes are routed through goalReporter:
-recorded as goal structure nodes (tree.TypeGoal) in the run's session tree
+recorded as goal structure nodes (tree.TypeGoal) in the goal's session tree
 and forwarded through GoalTreeObserver when one is set (a display
 front-end's Tree tab), or written to the output writer (failure notes to
 stderr) otherwise.
@@ -178,16 +189,17 @@ Goal no-task theory:
   provided — is terminal, not a retryable failure: the pipeline has
   nothing to generate against, so retrying loops cannot supply a task,
   and only the user can. The per-loop generator returns ErrNoTask
-  before any session runs, and the runner stops with the reason instead
-  of carrying corrective feedback into the next loop. See ErrNoTask and
-  TheoryOfGoalMode.
+  before any session runs, and the runner stops the whole goal with the
+  reason instead of carrying corrective feedback into the next loop or
+  starting another run. See ErrNoTask and TheoryOfGoalMode.
 `
 
 const TheoryOfGoalCancellation = `
-Goal cancellation theory: a cancelled context ends the whole run, not one
-loop. The user confirmed a quit, so no further loop may start — each would
-reassemble the context and fail the same way. The runner reports the
-cancellation and marks the run unachieved. The loop that was in flight
+Goal cancellation theory: a cancelled context ends the whole goal, not one
+loop and not one run. The user confirmed a quit, so no further loop may
+start — each would reassemble the context and fail the same way — and no
+further run may start either. The runner reports the cancellation and
+marks the goal unachieved. The loop that was in flight
 already recorded the attempt's received output through the failed-attempt
 path, so the session's record keeps the partial output (see
 TheoryOfRunCancellation); the cancellation is therefore a clean exit, not a
@@ -220,13 +232,53 @@ When no review model is configured, post-done loops keep the default
 model.
 `
 
-// GoalSystemPrompt teaches the model the goal-directed multi-loop protocol:
-// work toward the goal across fresh loops and end the run by emitting a
-// done block from a loop that applies no change blocks — the done block
-// is the run's only exit. Inquiry tasks end the same way: the loop that
-// delivers the answer emits a done block with no change blocks. A loop
-// that ends with neither change blocks nor a done block is a model output
-// failure and never ends the run. The completion assessment is a gap
+// TheoryOfGoalRuns describes how a goal composes runs, and how the goal
+// ends. See TheoryOfGoalMode for one run's loop mechanism.
+const TheoryOfGoalRuns = `
+A goal is a sequence of independent runs, and a run is the goal-loop
+mechanism of TheoryOfGoalMode. A run starts from the initial context alone:
+it inherits no feedback, no loop summaries, and no plan from the previous
+run, so the model judges the goal from the current filesystem state and the
+original task, never from the earlier run's narration. The task decision is
+the one exception: it is made once per goal and forked into every run, so
+the base prompt stays stable.
+
+The goal ends achieved only when a run consists of a single loop that
+emitted a done block and applied no change blocks: such a run read the
+current state, found nothing to do, and said so, so no more work remains
+and another run would repeat the same analysis. A run whose final done loop
+follows earlier loops is not that form: its later loops run with the run's
+accumulated feedback and summaries, so the final declaration is made in a
+context shaped by the run's earlier loops. That declaration proves the state
+consistent, not that no work remains; the goal therefore starts another run
+from the initial context alone, and a change-free single done loop of that
+run decides. A run that ends unachieved — its loop budget exhausted or its
+errors persistent — did not settle the goal either, so the goal starts
+another run unless the run asked to stop: a cancelled context, a repeated
+persistent error, or a missing task ends the whole goal, because every
+later run would fail the same way. maxGoalRuns bounds the repetition.
+
+The review phase belongs to the run as well: a run starts outside it, so
+its first loop runs on the default model, and a run's review-model rotation
+starts from the first configured review model. See TheoryOfGoalReviewModel.
+
+The runs share one session tree and one recording session: the goal writes a
+run-N node (tree.TypeRun) under the tree root before each run, and the run
+writes its loop-N nodes under that node, so the tree attributes every loop
+to its run. Loop numbers continue across runs, so every loop node keeps a
+unique name and a display front-end numbers the loops of the whole goal.
+The attempt statistics accumulate the same way: AttemptStat.Loop is the
+loop's goal-wide number. The tree is the only cross-run record — the runs
+exchange no prompt material.
+`
+
+// GoalSystemPrompt teaches the model the goal-directed execution protocol:
+// the goal repeats independent runs until a run consists of a single loop
+// that applies no change blocks and emits a done block. Within a run, work
+// toward the goal across fresh loops and end the run by emitting a done
+// block from a loop that applies no change blocks. A loop that ends with
+// neither change blocks nor a done block is a model output failure and
+// never ends its run. The completion assessment is a gap
 // analysis: what was NOT done is checked against the original goal as
 // well as the correctness of what was done. The verifying loop's work is
 // a diff review: it reads the previous loop's diff for design errors and
@@ -235,11 +287,11 @@ model.
 // or the implementation is not complete. The prompt also teaches round
 // economy: batch independent work into each round so fewer rounds carry
 // the same work.
-// See TheoryOfGoalMode.
+// See TheoryOfGoalRuns and TheoryOfGoalMode.
 const GoalSystemPrompt = `
 **Goal-Directed Multi-Loop Execution:**
 
-You are working toward a goal that may require multiple independent loops to achieve. Each loop starts fresh: you re-read the codebase from the current filesystem state, analyze the situation, make changes, run tests, and assess progress. Changes from previous loops are visible on disk but not in conversation history.
+You are working toward a goal that repeats independent runs, and each run may take multiple loops. Every run starts from the current filesystem state alone: it carries no feedback, no summaries, and no plan from an earlier run. Every loop starts fresh too: you re-read the codebase from the current filesystem state, analyze the situation, make changes, run tests, and assess progress. Changes from earlier loops and runs are visible on disk but not in conversation history.
 
 **Rules:**
 - Work toward the goal described in the user input. Make concrete changes (code modifications, tests, documentation) to advance the goal.
@@ -254,10 +306,11 @@ You are working toward a goal that may require multiple independent loops to ach
 When you determine the goal is fully achieved, emit a done block (kind "done") whose body states the goal achievement.
 
 - Before emitting a done block, perform a gap analysis: enumerate the original goal's requirements and check each against the current filesystem state. The done block is warranted only when the analysis finds no gap — every requirement satisfied, nothing incorrect, nothing missing. Verifying the correctness of what was done is not sufficient; the completeness of what was not done must be verified too.
-- Emitting the done block is the only way the goal run ends. The run ends only when a loop emits a done block AND applies no change blocks in that same loop. A loop that applies change blocks never ends the run — even when it also emits a done block: its changes must be verified by the next loop, which re-reads the current filesystem state, reviews the previous loop's diff for design errors and implementation errors, and corrects every error it finds.
-- A done block emitted together with change blocks is therefore not a completion signal: it asks the next loop to verify those changes, and the corrections made by a verification loop are verified in turn by the following loop. The cycle repeats until a loop examines the current state and finds nothing to correct — that loop emits a done block and applies no change blocks, ending the run.
+- Emit the done block from a loop that applies no change blocks. A loop that applies change blocks never ends its run — even when it also emits a done block: its changes must be verified by the next loop, which re-reads the current filesystem state, reviews the previous loop's diff for design errors and implementation errors, and corrects every error it finds.
+- A done block emitted together with change blocks is therefore not a completion signal: it asks the next loop to verify those changes, and the corrections made by a verification loop are verified in turn by the following loop. The cycle repeats until a loop examines the current state and finds nothing to correct — that loop emits a done block and applies no change blocks, ending its run.
+- A run that takes more than one loop ends only that run, not the goal: the system starts another run, which reads the current filesystem state alone and decides whether more work remains. The goal ends only when a run consists of a single done loop that applied no change blocks — that run read the state, found nothing to do, and said so.
 - Only emit a done block when the goal is genuinely achieved and this loop corrected nothing. If unsure, do NOT emit it; continue working in the next loop.
-- Each loop is independent: you start fresh with the current filesystem state.
+- Each loop is independent: you start fresh from the current filesystem state.
 - Be thorough: verify your changes with tests (go-test blocks) before declaring the goal achieved.
 `
 
@@ -303,8 +356,15 @@ const goalNoDoneFeedbackPrompt = `
 
 Redo the assessment from scratch: re-read the relevant files against the original goal in the user input, requirement by requirement — checking what was NOT done as well as the correctness of what was done. If any requirement is unmet, or any applied change is incorrect or incomplete, fix or complete it with change blocks. If — and only if — the gap analysis finds no gap (every requirement satisfied, nothing incorrect, nothing missing), emit a done block: emitting the done block is the only way the goal run ends. Never end a loop with neither change blocks nor a done block.]`
 
-// maxGoalIterations bounds the number of goal loops.
+// maxGoalIterations bounds the number of loops in one goal run; maxGoalRuns
+// bounds the number of runs one goal executes. See TheoryOfGoalRuns.
 const maxGoalIterations = 20
+
+// maxGoalRuns bounds the number of runs one goal executes: a goal repeats
+// runs until a run consists of a single done loop, and the bound guards
+// against a goal that keeps producing changes in every run. See
+// TheoryOfGoalRuns.
+const maxGoalRuns = 10
 
 // maxConsecutiveGoalErrors bounds the number of consecutive goal loops that
 // fail with the same error before the run stops early. In unattended
@@ -339,11 +399,11 @@ type GoalLoopSummary struct {
 // loop's scope. See TheoryOfGoalMode.
 type GoalLoopSummaries []GoalLoopSummary
 
-// GoalTreeObserver receives the goal run's session tree after each
+// GoalTreeObserver receives the goal's session tree after each
 // progress message is recorded as a goal structure node, so a display
 // front-end renders — and projects — the same tree the pipeline
 // writes. When nil (the default), the runner writes verdicts to the
-// output writer and failure notes to stderr. See TheoryOfGoalMode.
+// output writer and failure notes to stderr. See TheoryOfGoalRuns.
 type GoalTreeObserver func(*tree.Tree)
 
 // SystemPromptSection renders the summaries as a system prompt section: a
@@ -394,11 +454,11 @@ type GoalOptions struct {
 	// os.Stdout so a TUI's state decorators capture it without
 	// duplication.
 	Output io.Writer
-	// GoalTree, when non-nil, receives the run's session tree after
+	// GoalTree, when non-nil, receives the goal's session tree after
 	// each progress message is recorded as a goal structure node, so a
 	// display front-end renders the same tree the pipeline writes.
 	// When nil (the default), verdicts go to Output and failure notes
-	// to stderr. See GoalTreeObserver and TheoryOfGoalMode.
+	// to stderr. See GoalTreeObserver and TheoryOfGoalRuns.
 	GoalTree GoalTreeObserver
 	// Generate runs one goal loop: a fresh generation session that
 	// re-reads the current filesystem state, with the given loop
@@ -415,37 +475,38 @@ type GoalOptions struct {
 	// empty, post-done loops keep the default model. See
 	// TheoryOfGoalReviewModel.
 	ReviewModels []string
-	// Recorder records the whole run as one session: the recorder's sink
-	// is attached to the run's session tree before the first loop, so
-	// every loop's operations join one session's operation stream, and
-	// the session ends after the last loop. A nil recorder records
-	// nothing. See TheoryOfGoalMode and
+	// Recorder records the whole goal as one session: the recorder's sink
+	// is attached to the goal's session tree before the first run, so
+	// every run's and loop's operations join one session's operation
+	// stream, and the session ends after the last run. A nil recorder
+	// records nothing. See TheoryOfGoalRuns and
 	// records.TheoryOfInteractionRecording.
 	Recorder *records.Recorder
-	// TaskDecision carries the run's task decision, written as a
-	// decision::task node under the run tree's root before the first
-	// loop: the judgment is made once per run and selects the system
-	// prompt every loop runs on. Nil writes no node. See
+	// TaskDecision carries the goal's task decision, written as a
+	// decision::task node under the goal tree's root before the first
+	// run: the judgment is made once per goal and selects the system
+	// prompt every loop of every run runs on. Nil writes no node. See
 	// TheoryOfTaskDecision.
 	TaskDecision *TaskDecisionRecord
 }
 
 // GoalLoop is the 1-based number of the goal loop that a generation
-// session serves. The zero value marks a non-goal run (AnyTextCommand,
-// ai, next, ping). The goal runner forks each loop's number into the
-// loop's scope; it bounds the handoff retries of goal-mode handoff
-// generation. See TheoryOfGoalMode and TheoryOfHandoff.
+// session serves, counted across the goal's runs. The zero value marks a
+// non-goal session (AnyTextCommand, ai, next, ping). The goal runner forks
+// each loop's number into the loop's scope; it bounds the handoff retries
+// of goal-mode handoff generation. See TheoryOfGoalRuns, TheoryOfGoalMode
+// and TheoryOfHandoff.
 type GoalLoop int
 
 // GoalLoopGenerator runs one goal loop. The loop number, the feedback,
-// and the summaries of previous loops reach the loop's scope through
-// the forks of the goal runner. A non-empty loopModel forks
+// and the summaries of the current run's previous loops reach the loop's
+// scope through the forks of the goal runner. A non-empty loopModel forks
 // flags.ModelName to that model — a review model — so the loop runs on
-// it; see TheoryOfGoalReviewModel. The continuation carries the run's
+// it; see TheoryOfGoalReviewModel. The continuation carries the goal's
 // session tree and the loop node the runner prepared; the loop writes
 // its session nodes under the node and returns the evolved tree in
-// Result.SessionTree, so one run owns one tree. See TheoryOfGoalMode and
-// TheoryOfSessionTree.
+// Result.SessionTree, so one goal owns one tree. See TheoryOfGoalRuns,
+// TheoryOfGoalMode and TheoryOfSessionTree.
 type GoalLoopGenerator func(
 	ctx context.Context,
 	loop int,
@@ -459,31 +520,39 @@ type GoalLoopGenerator func(
 	err error,
 )
 
-// GoalResult reports the outcome of a goal run. See TheoryOfGoalMode.
+// GoalResult reports the outcome of a goal run. See TheoryOfGoalRuns and
+// TheoryOfGoalMode.
 type GoalResult struct {
-	// Achieved reports whether the run ended on a loop that emitted a
-	// done block while applying no change blocks.
+	// Achieved reports whether the goal ended on a run that consisted of
+	// a single loop emitting a done block while applying no change
+	// blocks.
 	Achieved bool
-	// LoopsRun is the number of loops executed, including any extra
-	// verification loop beyond the iteration budget.
+	// RunsRun is the number of runs the goal executed, including a run
+	// that ended unachieved.
+	RunsRun int
+	// LoopsRun is the number of loops executed across every run,
+	// including any extra verification loop beyond a run's iteration
+	// budget.
 	LoopsRun int
 	// Stats carries the attempt statistics of every loop, with the Loop
 	// field identifying the goal loop that produced each attempt.
 	Stats []AttemptStat
-	// Tree carries the run's one session tree: each loop is a loop-N
-	// child (tree.TypeLoop) and each loop's session nodes hang under
-	// it, so callers extract per-loop subtree projections from the
-	// single tree. See TheoryOfGoalMode, TheoryOfSessionTree and
-	// tree.TheoryOfSubtree.
+	// Tree carries the goal's one session tree: each run is a run-N child
+	// (tree.TypeRun) of the root, each loop is a loop-N child
+	// (tree.TypeLoop) of its run, and each loop's session nodes hang
+	// under it, so callers extract per-run and per-loop subtree
+	// projections from the single tree. See TheoryOfGoalRuns,
+	// TheoryOfSessionTree and tree.TheoryOfSubtree.
 	Tree *tree.Tree
 }
 
-// GoalRun runs the goal loop mechanism: repeated fresh generation loops
-// until a change-free loop emits a done block — the run's only exit — the
-// iteration budget is exhausted, or the same error repeats. Verdicts and
-// failure notes are recorded as goal structure nodes in the run's session
-// tree and forwarded to the goal tree observer; with no observer they go to
-// output. See TheoryOfGoalMode.
+// GoalRun runs the goal: independent runs of the goal-loop mechanism,
+// repeated until a run consists of a single change-free done loop — the
+// signal that no more work remains — the run budget is exhausted, or a run
+// requests a stop. Verdicts and failure notes are recorded as goal structure
+// nodes in the goal's session tree and forwarded to the goal tree observer;
+// with no observer they go to output. See TheoryOfGoalRuns and
+// TheoryOfGoalMode.
 type GoalRun func(ctx context.Context, output io.Writer) GoalResult
 
 // GoalSystemPromptText assembles the goal-mode system prompt: the codes base
@@ -580,6 +649,12 @@ func goalLoopNodeName(loop int) string {
 	return fmt.Sprintf("loop-%d", loop)
 }
 
+// goalRunNodeName names the session-tree node of one goal run: the node
+// whose subtree holds the run's loops. See TheoryOfGoalRuns.
+func goalRunNodeName(run int) string {
+	return fmt.Sprintf("run-%d", run)
+}
+
 // applyLoopResult folds one loop's outcome into the runner state and
 // reports whether the run should stop after this loop. See
 // TheoryOfGoalMode.
@@ -637,18 +712,18 @@ func (s *goalLoopState) applyDiskChangeHandoff(
 }
 
 // applyLoopError folds a failed loop into the runner state: a cancellation
-// ends the whole run at once — the user confirmed a quit, so no further
+// ends the whole goal at once — the user confirmed a quit, so no further
 // loop may start; any other failure overturns a pending done declaration
 // and carries corrective feedback into the next loop, and the same error
 // repeated maxConsecutiveGoalErrors times in a row stops the run. See
 // TheoryOfGoalMode and TheoryOfGoalCancellation.
 func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalReporter) bool {
-	// A cancelled context ends the run, not only the loop: the exit path
-	// cancelled the run, and every later loop would reassemble the
+	// A cancelled context ends the goal, not only the loop: the exit path
+	// cancelled the goal, and every later loop would reassemble the
 	// context and fail the same way. The in-flight loop already recorded
 	// the attempt's received output. See TheoryOfGoalCancellation.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		reporter.message(fmt.Sprintf("\n[Goal Run Cancelled after %d loop(s)]\n", loopsRun))
+		reporter.message(fmt.Sprintf("\n[Goal Cancelled after %d loop(s)]\n", loopsRun))
 		s.stopRequested = true
 		return true
 	}
@@ -680,7 +755,7 @@ func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalRep
 // applyLoopSuccess folds a successful loop into the runner state:
 // uncorrected malformed blocks carry re-emit feedback into the next
 // loop; a done block from a loop that applied no change blocks achieves
-// the goal — the done block is the run's only exit, but only when the
+// the run — the run's only exit, but only when the
 // loop's own plan carries no pending entries: a done declaration
 // emitted while the loop's plan work is pending is ignored and the
 // next loop completes the work first; a loop that applied change
@@ -739,7 +814,9 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 	// A change-free loop that emitted the done block is the run's only
 	// exit: within one loop the model can chain as many generations as
 	// it needs, so an empty diff set means it examined the current
-	// state and concluded without corrections. A change-free loop
+	// state and concluded without corrections. Whether the goal is
+	// achieved depends on the run's loop count, which the goal runner
+	// decides (see TheoryOfGoalRuns). A change-free loop
 	// WITHOUT a done block is a model output failure, not a terminal
 	// state: the loop produced neither progress nor the completion
 	// signal, and the plausible cause is a severe defect in its own
@@ -749,7 +826,6 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 	// silent loop verified nothing. See TheoryOfGoalMode.
 	if len(result.Diffs) == 0 {
 		if foundDone {
-			reporter.message(fmt.Sprintf("\n[Goal Achieved after %d loop(s)]\n", loopsRun))
 			s.achieved = true
 			return true
 		}
@@ -865,35 +941,56 @@ func reviewModelAt(models []string, round int) string {
 	return models[(round-1)%len(models)]
 }
 
+// goalRunOutcome reports one goal run's result to the goal runner. See
+// TheoryOfGoalRuns.
+type goalRunOutcome struct {
+	// achieved reports that the run ended on a loop that emitted a done
+	// block while applying no change blocks.
+	achieved bool
+	// loops counts the run's loops, including an extra verification loop
+	// beyond the run's budget.
+	loops int
+	// stopRequested reports that the run asked the goal to stop: a
+	// cancelled context, a repeated persistent error, or a missing task.
+	stopRequested bool
+	// err carries the run's last loop error, if any.
+	err error
+}
+
+// RunGoal runs the goal: it repeats independent runs until a run consists
+// of a single change-free done loop — the signal that no more work remains
+// — the goal's run budget is exhausted, or a run requests a stop. Each run
+// is the goal-loop mechanism of TheoryOfGoalMode started from the initial
+// context alone. Verdicts and failure notes are recorded as goal structure
+// nodes in the goal's session tree and forwarded to the goal tree observer;
+// with no observer they go to the output writer. See TheoryOfGoalRuns.
 func RunGoal(ctx context.Context, opts GoalOptions) GoalResult {
 	if opts.Output == nil {
 		opts.Output = os.Stdout
 	}
 
-	// One run, one tree: the run's session tree grows across loops, each
-	// loop writing its session nodes under its loop-N node. See
-	// TheoryOfGoalMode and TheoryOfSessionTree.
-	runTree := tree.New()
-	loopsRun := 0
+	// One goal, one tree: the goal's session tree grows across runs, each
+	// run writing its loops under its run-N node. See TheoryOfGoalRuns
+	// and TheoryOfSessionTree.
+	goalTree := tree.New()
 
-	// One run, one recorder session: the recorder's sink is attached to
-	// the run's session tree before the first loop, so every loop's
-	// operations join one session's operation stream, and the session
-	// ends after the last loop with the run's terminal error. A nil
-	// recorder (recording disabled or unavailable) records nothing. See
-	// TheoryOfGoalMode and records.TheoryOfInteractionRecording.
+	// One goal, one recorder session: the recorder's sink is attached to
+	// the goal's session tree before the first run, so every run's and
+	// loop's operations join one session's operation stream, and the
+	// session ends after the last run with the goal's terminal error. A
+	// nil recorder (recording disabled or unavailable) records nothing.
+	// See TheoryOfGoalRuns and records.TheoryOfInteractionRecording.
 	var runErr error
 	if opts.Recorder != nil && opts.Recorder.Enabled() {
-		runTree = runTree.WithOpSink(opts.Recorder.Sink())
+		goalTree = goalTree.WithOpSink(opts.Recorder.Sink())
 		opts.Recorder.StartSession("goal")
 	}
 
-	// The run's task decision joins the run tree's root: the judgment is
-	// made once per run and selects the system prompt every loop runs on,
-	// so it is a run-level record, not a per-loop one. It is written after
-	// the recorder's sink is attached, so the operation joins the run's
-	// session stream. See TheoryOfTaskDecision.
-	runTree = writeTaskDecisionNode(runTree, "root", opts.TaskDecision)
+	// The goal's task decision joins the tree's root: the judgment is made
+	// once per goal and selects the system prompt every loop of every run
+	// runs on. It is written after the recorder's sink is attached, so the
+	// operation joins the goal's session stream. See TheoryOfTaskDecision.
+	goalTree = writeTaskDecisionNode(goalTree, "root", opts.TaskDecision)
 
 	// The reporter routes every progress message: recorded as a goal
 	// event node plus the observer callback when one is set (a display
@@ -902,79 +999,147 @@ func RunGoal(ctx context.Context, opts GoalOptions) GoalResult {
 	reporter := goalReporter{
 		output:   opts.Output,
 		observer: opts.GoalTree,
-		tree:     &runTree,
+		tree:     &goalTree,
 	}
 
-	state := &goalLoopState{}
 	var allStats []AttemptStat
+	runsRun := 0
+	loopsRun := 0
+	achieved := false
+	stopRequested := false
 
 	if opts.Recorder != nil && opts.Recorder.Enabled() {
 		defer func() {
 			endErr := runErr
-			if state.achieved {
+			if achieved {
 				endErr = nil
 			}
 			opts.Recorder.EndSession(endErr)
 		}()
 	}
 
+	// The goal repeats runs: each run is the goal-loop mechanism of
+	// TheoryOfGoalMode, started from the initial context alone, and the
+	// goal ends achieved when a run consists of a single done loop. See
+	// TheoryOfGoalRuns.
+	for runsRun < maxGoalRuns {
+		runsRun++
+		runNode := goalRunNodeName(runsRun)
+		if next, werr := goalTree.Write("root", runNode, tree.TypeRun, tree.AuthorProgram, fmt.Sprintf("goal run %d", runsRun)); werr == nil {
+			goalTree = next
+		}
+		outcome := runGoalRun(ctx, opts, reporter, runNode, &goalTree, &allStats, &loopsRun)
+		if outcome.err != nil {
+			runErr = outcome.err
+		}
+		if outcome.stopRequested {
+			stopRequested = true
+			break
+		}
+		if outcome.achieved && outcome.loops == 1 {
+			// A run that read the current state, applied no change, and
+			// declared done settles the goal: there is no more work to
+			// do. See TheoryOfGoalRuns.
+			achieved = true
+			break
+		}
+		if outcome.achieved {
+			reporter.message(fmt.Sprintf(
+				"\n[Goal Run %d took more than one loop before its final done loop; starting a fresh run from the initial context to decide whether more work remains]\n", runsRun))
+			continue
+		}
+		reporter.message(fmt.Sprintf(
+			"\n[Goal Run %d did not achieve the goal; starting a fresh run]\n", runsRun))
+	}
+
+	if achieved {
+		reporter.message(fmt.Sprintf("\n[Goal Achieved after %d run(s), %d loop(s)]\n", runsRun, loopsRun))
+	} else if !stopRequested {
+		reporter.message(fmt.Sprintf("\n[Goal Not Achieved after %d run(s), %d loop(s)]\n", runsRun, loopsRun))
+	}
+
+	return GoalResult{
+		Achieved: achieved,
+		RunsRun:  runsRun,
+		LoopsRun: loopsRun,
+		Stats:    allStats,
+		Tree:     goalTree,
+	}
+}
+
+// runGoalRun executes one goal run: repeated fresh loops until a loop emits
+// a done block while applying no change blocks, the run's loop budget is
+// exhausted, or the same error repeats. It writes the run's loops under
+// runNode, adopts every loop's evolved tree, and returns the run's outcome
+// to the goal runner. The run starts from the initial context alone: it
+// carries no feedback, no summaries, and no review state over from the
+// previous run. See TheoryOfGoalRuns and TheoryOfGoalMode.
+func runGoalRun(
+	ctx context.Context,
+	opts GoalOptions,
+	reporter goalReporter,
+	runNode string,
+	goalTree **tree.Tree,
+	allStats *[]AttemptStat,
+	loopsRun *int,
+) goalRunOutcome {
+	state := &goalLoopState{}
+	outcome := goalRunOutcome{}
+	var runErr error
+
 	// runOneLoop executes one generation loop and folds its outcome into
-	// the runner state. It reports whether the run should stop after the
+	// the run state. It reports whether the run should stop after the
 	// loop. Every loop of the review phase runs on the model the phase's
 	// completed loops select, so consecutive verification loops run on
 	// different models, while a loop retried after an error keeps its
 	// model. See TheoryOfGoalReviewModel.
 	runOneLoop := func() bool {
-		loopStart := len(allStats)
-		// The post-done loops verify whether the declared goal is
-		// genuinely achieved; each of them takes the review model at the
-		// slot the phase's completed loops select, so the model verifying
-		// a loop's corrections differs from the model that made them.
-		// See TheoryOfGoalReviewModel.
+		loopStart := len(*allStats)
 		reviewing := state.doneCount > 0 && len(opts.ReviewModels) > 0
 		loopModel := ""
 		if reviewing {
 			loopModel = reviewModelAt(opts.ReviewModels, state.reviewLoops+1)
 		}
-		// The loop node is written before the loop runs, so every session
-		// node of the loop hangs under it. The node carries a "goal loop
-		// N" label so the display front-end's Tree tab distinguishes the
-		// loops' collapsed rows. See TheoryOfGoalMode and
-		// TheoryOfSessionTree.
-		loopNode := goalLoopNodeName(loopsRun)
-		if next, werr := runTree.Write("root", loopNode, tree.TypeLoop, tree.AuthorProgram, fmt.Sprintf("goal loop %d", loopsRun)); werr == nil {
-			runTree = next
+		// The loop node is written under the run node before the loop
+		// runs, so every session node of the loop hangs under both. The
+		// node carries a "goal loop N" label, N being the loop's
+		// goal-wide number, so the display front-end's Tree tab
+		// distinguishes the loops' collapsed rows. See TheoryOfGoalMode,
+		// TheoryOfGoalRuns and TheoryOfSessionTree.
+		loopNode := goalLoopNodeName(*loopsRun)
+		if next, werr := (*goalTree).Write(runNode, loopNode, tree.TypeLoop, tree.AuthorProgram, fmt.Sprintf("goal loop %d", *loopsRun)); werr == nil {
+			*goalTree = next
 		}
-		result, stats, err := opts.Generate(ctx, loopsRun, state.feedback, state.summaries, loopModel, SessionTreeContinuation{
-			Tree:   runTree,
+		result, stats, err := opts.Generate(ctx, *loopsRun, state.feedback, state.summaries, loopModel, SessionTreeContinuation{
+			Tree:   *goalTree,
 			Parent: loopNode,
 		})
-		// The loop returns the evolved run tree; the runner adopts it so
+		// The loop returns the evolved goal tree; the run adopts it so
 		// the next loop continues from it. See TheoryOfGoalMode.
 		if result.SessionTree != nil {
-			runTree = result.SessionTree
+			*goalTree = result.SessionTree
 		}
 		// A loop error is the run's terminal candidate: the session ends
-		// with it unless a later loop achieves the goal. See
+		// with it unless a later run achieves the goal. See
 		// TheoryOfGoalMode.
 		if err != nil {
 			runErr = err
 		}
 		// A loop without a task is terminal: the generation pipeline has
 		// no chat input to generate against, so retrying loops cannot
-		// supply one. Stop with the reason instead of looping. See
-		// ErrNoTask.
+		// supply one. Stop the goal with the reason instead of looping.
+		// See ErrNoTask.
 		if errors.Is(err, ErrNoTask) {
 			reporter.message("\n[No task provided; describe the task with chat]\n")
 			state.stopRequested = true
 			return true
 		}
-		allStats = append(allStats, stats...)
-		for i := loopStart; i < len(allStats); i++ {
-			allStats[i].Loop = loopsRun
+		*allStats = append(*allStats, stats...)
+		for i := loopStart; i < len(*allStats); i++ {
+			(*allStats)[i].Loop = *loopsRun
 		}
-		state.summaries = appendLoopSummaries(state.summaries, loopsRun, allStats[loopStart:])
-		stop := state.applyLoopResult(loopsRun, result, err, reporter)
+		state.summaries = appendLoopSummaries(state.summaries, *loopsRun, (*allStats)[loopStart:])
+		stop := state.applyLoopResult(*loopsRun, result, err, reporter)
 		// The rotation advances only after a loop that completed
 		// normally: a loop that ended on an error — a first attempt
 		// abandoned by the first-attempt policy, a disk change, or an
@@ -987,8 +1152,9 @@ func RunGoal(ctx context.Context, opts GoalOptions) GoalResult {
 		return stop
 	}
 
-	for loopsRun < maxGoalIterations {
-		loopsRun++
+	for outcome.loops < maxGoalIterations {
+		outcome.loops++
+		*loopsRun++
 		if runOneLoop() {
 			break
 		}
@@ -999,20 +1165,15 @@ func RunGoal(ctx context.Context, opts GoalOptions) GoalResult {
 	// latest filesystem state. Run one extra verification loop beyond the
 	// budget.
 	if state.pendingDoneVerification && !state.achieved && !state.stopRequested {
-		loopsRun++
+		outcome.loops++
+		*loopsRun++
 		runOneLoop()
 	}
 
-	if !state.achieved && !state.stopRequested {
-		reporter.message(fmt.Sprintf("\n[Goal Not Achieved after %d loops]\n", loopsRun))
-	}
-
-	return GoalResult{
-		Achieved: state.achieved,
-		LoopsRun: loopsRun,
-		Stats:    allStats,
-		Tree:     runTree,
-	}
+	outcome.achieved = state.achieved
+	outcome.stopRequested = state.stopRequested
+	outcome.err = runErr
+	return outcome
 }
 
 // appendLoopSummaries appends the non-empty attempt summaries of one goal
@@ -1030,29 +1191,29 @@ func appendLoopSummaries(summaries GoalLoopSummaries, loop int, stats []AttemptS
 }
 
 // makeGoalLoopGenerator builds the per-loop generation function: each call
-// opens a fresh scope via reset, forks the loop's number, the run's task
-// decision, the loop's feedback, the previous loops' summaries, and — when
-// the runner requests a loop model — flags.ModelName into it, and resolves
-// GenerateWithResultWithStats from the forked scope, so the loop reads the
-// latest filesystem state, sees the previous loops' feedback and
-// summaries in its system prompt, records its occurrences as event nodes
-// under its loop node, and runs on the requested model (a review model; see
-// TheoryOfGoalReviewModel). The continuation carries the run's session tree
+// opens a fresh scope via reset, forks the loop's number, the goal's task
+// decision, the loop's feedback, the current run's previous-loop summaries,
+// and — when the runner requests a loop model — flags.ModelName into it, and
+// resolves GenerateWithResultWithStats from the forked scope, so the loop
+// reads the latest filesystem state, sees the feedback and summaries of its
+// run in its system prompt, records its occurrences as event nodes under its
+// loop node, and runs on the requested model (a review model; see
+// TheoryOfGoalReviewModel). The continuation carries the goal's session tree
 // and the loop node into the loop's scope, so the loop writes its session
-// nodes under the node and returns the evolved tree; one run owns one tree.
+// nodes under the node and returns the evolved tree; one goal owns one tree.
 // Generation streams to os.Stdout: in TUI mode the terminal's stdout is the
 // null device and the display captures output through state decorators, so
 // a per-loop writer would duplicate output. When no chat input is
 // configured, the loop returns ErrNoTask before any session runs, so the
 // goal runner stops instead of looping on empty outcomes. See
-// TheoryOfGoalNoTask, TheoryOfGoalMode, TheoryOfGoalReviewModel and
-// TheoryOfSessionTree.
+// TheoryOfGoalNoTask, TheoryOfGoalRuns, TheoryOfGoalMode,
+// TheoryOfGoalReviewModel and TheoryOfSessionTree.
 func makeGoalLoopGenerator(reset dscope.Reset, decision TaskDecision) GoalLoopGenerator {
 	return func(ctx context.Context, loop int, feedback GoalFeedback, summaries GoalLoopSummaries, loopModel string, continuation SessionTreeContinuation) (Result, []AttemptStat, error) {
 		scope := reset()
-		// The whole task decision of the run is carried into every loop —
+		// The whole task decision of the goal is carried into every loop —
 		// not only its two derived halves — so both answers stay stable
-		// while the run unfolds, and any consumer of TaskDecision reads
+		// while the goal unfolds, and any consumer of TaskDecision reads
 		// the same judgment without re-running the decision model.
 		// ProgrammingTask and ReadOnlyTask derive from the forked
 		// value. See TheoryOfTaskDecision.
@@ -1078,7 +1239,7 @@ func makeGoalLoopGenerator(reset dscope.Reset, decision TaskDecision) GoalLoopGe
 		// The chat input is the task: without any non-empty chat
 		// argument the pipeline has nothing to generate against.
 		// Return the sentinel before the session runs, so the
-		// runner stops instead of looping. See ErrNoTask.
+		// runner stops the goal instead of looping. See ErrNoTask.
 		var hasTask bool
 		for _, chat := range chats {
 			if chat != "" {
@@ -1095,19 +1256,20 @@ func makeGoalLoopGenerator(reset dscope.Reset, decision TaskDecision) GoalLoopGe
 	}
 }
 
-// GoalRun provider: runs the goal loop mechanism with the scope-backed
+// GoalRun provider: runs the goal mechanism with the scope-backed
 // per-loop generator. Each GoalRun resolution binds reset to the resolving
 // scope, so the command's forks (parts provider, goal system prompt) apply
-// to every loop. The task decision is judged once per run and forked into
-// every loop, so the base prompt and the change component stay stable
-// across the run (see TheoryOfTaskDecision). The goal tree observer is
-// resolved from the scope, so a display front-end's fork receives the goal
-// verdicts as goal structure nodes in the run's tree. The recorder is
-// resolved from the scope too: when recording is enabled, the whole run is
-// one recorded session — the recorder's sink attached to the run's tree
-// and the session ended after the last loop — so every loop's operations
-// join one session's stream. The post-done verification loops run on the
-// review-model rotation (see TheoryOfGoalReviewModel).
+// to every loop of every run. The task decision is judged once per goal and
+// forked into every loop, so the base prompt and the change component stay
+// stable across the goal (see TheoryOfTaskDecision). The goal tree observer
+// is resolved from the scope, so a display front-end's fork receives the
+// goal verdicts as goal structure nodes in the goal's tree. The recorder is
+// resolved from the scope too: when recording is enabled, the whole goal is
+// one recorded session — the recorder's sink attached to the goal's tree and
+// the session ended after the last run — so every run's and loop's
+// operations join one session's stream. Runs repeat until a run consists of
+// a single done loop (see TheoryOfGoalRuns). The post-done verification
+// loops run on the review-model rotation (see TheoryOfGoalReviewModel).
 func (Module) GoalRun(
 	reset dscope.Reset,
 	observeGoal GoalTreeObserver,
@@ -1121,10 +1283,10 @@ func (Module) GoalRun(
 		}
 	}
 	return func(ctx context.Context, output io.Writer) GoalResult {
-		// The task judgment is made once per run: the task does not change
-		// between loops, so re-judging could flip the introductions
-		// mid-run. The judgment is forked into every loop's scope, and the
-		// record it leaves in that scope's decision sink joins the run tree
+		// The task judgment is made once per goal: the task does not change
+		// between runs or loops, so re-judging could flip the introductions
+		// mid-goal. The judgment is forked into every loop's scope, and the
+		// record it leaves in that scope's decision sink joins the goal tree
 		// under the root. See TheoryOfTaskDecision.
 		scope := reset()
 		decision := scope.Get[TaskDecision]()

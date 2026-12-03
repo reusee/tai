@@ -983,6 +983,42 @@ func TestTreeTitleStatusFreshRun(t *testing.T) {
 	}
 }
 
+// TestTreeTitleStatusRunNesting verifies the run segment of the Tree tab's
+// left status: a goal session nests its loops under run nodes, so a node's
+// ancestors resolve to its run, loop, and attempt, and the run segment
+// appears only when a run ancestor exists. See TheoryOfTabTitleStatus and
+// pipeline.TheoryOfGoalRuns.
+func TestTreeTitleStatusRunNesting(t *testing.T) {
+	tui := newTUIForTest()
+	tr, err := tree.New().WriteAll(
+		tree.WriteOp{Parent: "root", Name: "run-1", Type: tree.TypeRun, Author: tree.AuthorProgram, Content: "goal run 1"},
+		tree.WriteOp{Parent: "run-1", Name: "loop-1", Type: tree.TypeLoop, Author: tree.AuthorProgram, Content: "goal loop 1"},
+		tree.WriteOp{Parent: "loop-1", Name: "attempt-1", Type: tree.TypeAttempt, Author: tree.AuthorProgram, Content: "attempt 1"},
+		tree.WriteOp{Parent: "attempt-1", Name: "user-1", Type: tree.TypeUser, Author: tree.AuthorUser, Content: "task"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui.treeView = tr
+	tui.mu.Lock()
+	defer tui.mu.Unlock()
+	tui.treeDisplay(120, panelStyle.BaseBG)
+	var attemptRow int
+	for _, r := range tui.treeTab.rows {
+		if r.name == "attempt-1" {
+			attemptRow = r.startRow
+		}
+	}
+	tui.scrolls[0].Offset = attemptRow
+	if got := tui.treeTitleStatus(); got != "run 1 / loop 1 / attempt 1" {
+		t.Fatalf("unexpected status: %q", got)
+	}
+	tui.scrolls[0].Offset = 0
+	if got := tui.treeTitleStatus(); got != "run 1" {
+		t.Fatalf("expected the run segment alone at the run row, got %q", got)
+	}
+}
+
 // titleFrameScreen captures the presented frame of one render, so a
 // test reads the exact cells the overlay drew.
 type titleFrameScreen struct {

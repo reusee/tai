@@ -57,10 +57,11 @@ task decision theory:
   to "does this function handle the latest user message?". The mechanism runs
   through the plain Generator contract, so any generator whose protocol answers
   the declared functions serves as the decision model.
-- The judgment is made once per run and carried into every goal loop: the task
-  does not change between loops, so re-judging could flip the introductions
-  while the run unfolds. Module.GoalRun resolves it and forks it into each
-  loop's scope; a non-goal command resolves it with its system prompt.
+- The judgment is made once and carried into every goal loop: the task does
+  not change between runs or loops, so re-judging could flip the
+  introductions while the goal unfolds. Module.GoalRun resolves it once per
+  goal and forks it into each loop's scope (see TheoryOfGoalRuns); a non-goal
+  command resolves it with its system prompt.
 - The judgment fails open, and the two failures are not symmetric. With no
   decision model configured, an empty task, an unresolvable model, or a failed
   request, the programming criterion answers yes and the read-only criterion
@@ -75,16 +76,16 @@ task decision theory:
   answer is (see TheoryOfCodesComponents).
 - The decision request runs outside the generation state, so its token spend is
   not part of the attempt statistics; the generator's own log records it.
-- The decision joins the session tree as a run-level record: one
+- The decision joins the session tree as a session-level record: one
   decision::task node — the answers, the decision model, and the fates of the
   codes base prompt and the change component — whose input, output, and verdict
   children carry the request's input, the model's produced output, and the
   verdict with its basis. The judgment runs during prompt assembly, before the
   session tree opens, so Module.TaskDecision buffers the record in the scope's
   TaskDecisionSink and the tree's owner writes it: a fresh run writes it under
-  the session root when Module.Run opens the tree, and a goal run writes it
-  once under the run tree's root before the first loop, because the judgment is
-  made once per run and forked into every loop.
+  the session root when Module.Run opens the tree, and a goal writes it once
+  under the goal tree's root before the first run, because the judgment is
+  made once per goal and forked into every loop of every run.
 - The record is written whether or not a judgment was made: a skipped or failed
   judgment carries the fail-open reason in its verdict, so the tree states why
   the base prompt and the change component stayed included.
