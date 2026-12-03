@@ -891,6 +891,47 @@ func TestGoalSystemPromptContent(t *testing.T) {
 	}
 }
 
+// TestGoalSystemPromptRunOpenerAssessment verifies that the goal prompt
+// teaches the run opener assessment: the first loop of every run compares
+// the current state against the original goal before it modifies any file,
+// and when the goal is already achieved it emits the done block at once
+// with no change block and no plan, ending the run in the goal's terminal
+// single-done-loop form. The rule spares rounds that would otherwise redo
+// work the current state already completes. See TheoryOfGoalRuns.
+func TestGoalSystemPromptRunOpenerAssessment(t *testing.T) {
+	for _, want := range []string{
+		"Run Opener Assessment",
+		"The first loop of every run opens with a gap analysis",
+		"before any file changes",
+		"emit a done block, then a summary block, apply no change block",
+		"start no plan",
+		"even when the plan tree is available",
+		"the goal ends without further runs",
+	} {
+		if !strings.Contains(GoalSystemPrompt, want) {
+			t.Fatalf("GoalSystemPrompt must teach the run opener assessment, missing %q", want)
+		}
+	}
+}
+
+// TestGoalPlanModeNoteRunOpener verifies that the goal plan note states the
+// achieved case: a loop that finds the goal already fully achieved starts no
+// plan, because a finished task has nothing to decompose and a pending plan
+// entry would stand between the loop and the done block that ends its run.
+// The note is the last word on plans in the assembled goal prompt, so the
+// exception belongs there as well as in the run opener assessment. See
+// TheoryOfGoalRuns and TheoryOfPlan.
+func TestGoalPlanModeNoteRunOpener(t *testing.T) {
+	for _, want := range []string{
+		"When the goal is already fully achieved, start no plan",
+		"so the loop emits the done block directly with no plan entry",
+	} {
+		if !strings.Contains(goalPlanModeNote, want) {
+			t.Fatalf("goalPlanModeNote must state the achieved case, missing %q", want)
+		}
+	}
+}
+
 func TestGoalSystemPromptEconomizesRounds(t *testing.T) {
 	if !strings.Contains(GoalSystemPrompt, "Economize rounds") {
 		t.Fatal("goal prompt must teach round economy: batch context fetches and emit change blocks with their go-test verification in one response")

@@ -25,10 +25,16 @@ the current state, found nothing to do, and said so. This constant describes
 one run and its loops; TheoryOfGoalRuns describes how runs compose into a
 goal. Each loop is a fresh, independent generation
 session: the loop re-reads the codebase, organizes context from scratch,
-and runs the full generation pipeline (change blocks, go-test, shell,
-continue, etc.). This is crucial for unattended operation because each
-loop starts from the current filesystem state, so the model's changes
-from the previous loop are visible in the next one. Goal mode is a
+assesses the gap against the goal, and — only when the gap is not empty —
+runs the full generation pipeline (change blocks, go-test, shell,
+continue, etc.). The first loop of a run opens with the gap analysis
+instead of a modification: when the current state already satisfies
+every requirement of the goal, that loop emits the done block at once,
+applies no change block, and ends the run in the goal's terminal
+single-done-loop form (see TheoryOfGoalRuns). This is crucial for
+unattended operation because each loop starts from the current
+filesystem state, so the model's changes from the previous loop are
+visible in the next one. Goal mode is a
 capability of this package, not a separate command: the auto-detected
 default command inside a Go module always enables it (see
 cmd/tai.TheoryOfGoModuleDefault), so every Go-project invocation runs the
@@ -243,6 +249,18 @@ original task, never from the earlier run's narration. The task decision is
 the one exception: it is made once per goal and forked into every run, so
 the base prompt stays stable.
 
+Each run opens with a gap analysis: its first loop compares the current
+filesystem state against the original goal, requirement by requirement,
+and reads the relevant files to do so. When the goal is already fully
+achieved, the first loop has no work to do: it emits a done block, applies
+no change block, starts no plan — a finished task has nothing to
+decompose — and ends the run with a summary block. Such a run is the
+goal's terminal form — a single done loop — so the goal ends without
+further runs. The comparison leads because only it tells the loop which
+parts of the goal the current state already satisfies and which it must
+still supply; a loop that skipped it cannot know whether any work is
+needed at all.
+
 The goal ends achieved only when a run consists of a single loop that
 emitted a done block and applied no change blocks: such a run read the
 current state, found nothing to do, and said so, so no more work remains
@@ -276,25 +294,32 @@ exchange no prompt material.
 // the goal repeats independent runs until a run consists of a single loop
 // that applies no change blocks and emits a done block. Within a run, work
 // toward the goal across fresh loops and end the run by emitting a done
-// block from a loop that applies no change blocks. A loop that ends with
-// neither change blocks nor a done block is a model output failure and
-// never ends its run. The completion assessment is a gap
-// analysis: what was NOT done is checked against the original goal as
-// well as the correctness of what was done. The verifying loop's work is
-// a diff review: it reads the previous loop's diff for design errors and
-// implementation errors before it checks the resulting files, because a
-// change set that satisfies every requirement while breaking the design
-// or the implementation is not complete. The prompt also teaches round
-// economy: batch independent work into each round so fewer rounds carry
-// the same work.
+// block from a loop that applies no change blocks. The first loop of a run
+// opens with the run opener assessment, a gap analysis before any
+// modification: when the current state already satisfies every requirement
+// of the goal, that loop emits the done block at once, applies no change
+// block, starts no plan, and ends the run and the goal. A loop that ends
+// with neither change blocks nor a done block is a model output failure and
+// never ends its run. The completion assessment is a gap analysis: what was
+// NOT done is checked against the original goal as well as the correctness
+// of what was done. The verifying loop's work is a diff review: it reads the
+// previous loop's diff for design errors and implementation errors before it
+// checks the resulting files, because a change set that satisfies every
+// requirement while breaking the design or the implementation is not
+// complete. The prompt also teaches round economy: batch independent work
+// into each round so fewer rounds carry the same work.
 // See TheoryOfGoalRuns and TheoryOfGoalMode.
+
 const GoalSystemPrompt = `
 **Goal-Directed Multi-Loop Execution:**
 
-You are working toward a goal that repeats independent runs, and each run may take multiple loops. Every run starts from the current filesystem state alone: it carries no feedback, no summaries, and no plan from an earlier run. Every loop starts fresh too: you re-read the codebase from the current filesystem state, analyze the situation, make changes, run tests, and assess progress. Changes from earlier loops and runs are visible on disk but not in conversation history.
+You are working toward a goal that repeats independent runs, and each run may take multiple loops. Every run starts from the current filesystem state alone: it carries no feedback, no summaries, and no plan from an earlier run. Every loop starts fresh too: you re-read the codebase from the current filesystem state, assess the gap against the goal, and make changes and run tests only when the assessment finds a gap. Changes from earlier loops and runs are visible on disk but not in conversation history.
+
+**Run Opener Assessment:**
+The first loop of every run opens with a gap analysis, not a modification: before any file changes, compare the current filesystem state against the original goal in the user input, requirement by requirement, reading the relevant files and checking what is already done as well as what is missing. When the analysis finds the goal already fully achieved — every requirement satisfied, nothing incorrect, nothing missing — the run has no work to do: emit a done block, then a summary block, apply no change block, start no plan — a finished task has nothing to decompose — even when the plan tree is available, and stop. That single done loop is the goal's terminal form, so the goal ends without further runs. When the analysis finds a gap, work on it per the rules below. The comparison comes first because only it tells the loop which parts of the goal the current state already satisfies and which it must still supply.
 
 **Rules:**
-- Work toward the goal described in the user input. Make concrete changes (code modifications, tests, documentation) to advance the goal.
+- Work toward the goal described in the user input. When the assessment finds a gap — in the run's first loop or in a later one — make concrete changes (code modifications, tests, documentation) to advance the goal.
 - After making changes, assess whether the goal has been fully achieved. The assessment is a gap analysis, not just a correctness check: verify what was NOT done as well as what was done — compare the original goal in the user input against the current state, requirement by requirement, and identify anything still missing. Consider: Are all requested changes complete? Do tests pass? Is the code correct and well-structured?
 - Economize rounds without sacrificing correctness: each response is one model round, so maximize the independent work each round completes in parallel. Batch context fetches — every symbol you need in one go-src block, every file in one ingest block — run independent shell commands as separate shell blocks in the same response, and emit change blocks together with the go-test blocks that verify them. Wait for a round's results only when the next step depends on them; independent work never needs its own round.
 - If the goal is NOT yet achieved, end your turn with a summary block. The system will start another loop with fresh context, allowing you to continue from the current filesystem state.
