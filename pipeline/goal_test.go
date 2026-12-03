@@ -1046,41 +1046,47 @@ func TestGoalVerificationPromptContent(t *testing.T) {
 }
 
 func TestGoalSystemPromptText(t *testing.T) {
-	prompt := string(GoalSystemPromptText(CodesComponents{}, "", nil, true))
+	prompt := string(GoalSystemPromptText(CodesComponents{}, true))
 	if !strings.HasPrefix(prompt, prompts.Codes) {
 		t.Fatal("goal system prompt must start with the base codes prompt")
 	}
 	if !strings.Contains(prompt, "Goal-Directed Multi-Loop Execution") {
 		t.Fatal("goal system prompt must contain the goal system prompt")
 	}
+	// The cross-loop material stays out of the system prompt: the system
+	// prompt is byte-identical across the loops of a run, and only the
+	// initial user context changes per loop. See TheoryOfGoalMode.
 	feedback := GoalFeedback("[System note: loop feedback]")
-	prompt = string(GoalSystemPromptText(CodesComponents{}, feedback, nil, true))
-	if !strings.HasSuffix(prompt, string(feedback)) {
-		t.Fatal("feedback must be appended at the end of the system prompt")
-	}
 	summaries := GoalLoopSummaries{
 		{Loop: 1, Text: "explored the parser"},
 		{Loop: 2, Text: "fixed the boundary bug"},
 	}
-	prompt = string(GoalSystemPromptText(CodesComponents{}, "", summaries, true))
-	if !strings.Contains(prompt, "- Loop 1: explored the parser") ||
-		!strings.Contains(prompt, "- Loop 2: fixed the boundary bug") {
+	if strings.Contains(prompt, string(feedback)) {
+		t.Fatal("the system prompt must not carry the previous loop's feedback")
+	}
+	if strings.Contains(prompt, "- Loop 1: explored the parser") {
+		t.Fatal("the system prompt must not carry the previous loops' summaries")
+	}
+	// The initial user context carries both, the summaries first and the
+	// feedback after them.
+	context := GoalContextUserPromptText(feedback, summaries)
+	if !strings.Contains(context, "- Loop 1: explored the parser") ||
+		!strings.Contains(context, "- Loop 2: fixed the boundary bug") {
 		t.Fatal("summaries must render as loop-tagged bullets")
 	}
+	if !strings.HasSuffix(context, string(feedback)) {
+		t.Fatal("feedback must follow the summaries in the user context")
+	}
+	if GoalContextUserPromptText("", nil) != "" {
+		t.Fatal("an empty feedback and an empty summary list must render no user context")
+	}
 	// The summaries section is append-only: adding a loop extends the
-	// section without altering earlier bytes, preserving the LLM prefix
-	// cache across loops.
+	// section without altering earlier bytes.
 	if !strings.HasPrefix(
-		GoalLoopSummaries{{Loop: 1, Text: "a"}, {Loop: 2, Text: "b"}}.SystemPromptSection(),
-		GoalLoopSummaries{{Loop: 1, Text: "a"}}.SystemPromptSection(),
+		GoalLoopSummaries{{Loop: 1, Text: "a"}, {Loop: 2, Text: "b"}}.UserPromptSection(),
+		GoalLoopSummaries{{Loop: 1, Text: "a"}}.UserPromptSection(),
 	) {
 		t.Fatal("the summaries section must be append-only across loops")
-	}
-	// Summaries render before the feedback, so the append-only section
-	// precedes the per-loop feedback.
-	both := string(GoalSystemPromptText(CodesComponents{}, feedback, summaries, true))
-	if !strings.Contains(both, "- Loop 2: fixed the boundary bug\n\n"+string(feedback)) {
-		t.Fatal("summaries must render before the feedback")
 	}
 }
 

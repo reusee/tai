@@ -1176,6 +1176,80 @@ func TestGenerateChatInputBracketsContext(t *testing.T) {
 	}
 }
 
+func TestGenerateGoalContextInUserPrompt(t *testing.T) {
+	// The goal's cross-loop material — the previous loops' summaries and
+	// the previous loop's feedback — joins the loop's initial user
+	// context, never the system prompt: the system prompt stays
+	// byte-identical across the loops of a run and remains in the LLM
+	// prefix cache. The summaries precede the feedback, and the chat input
+	// stays the last user content. See TheoryOfGoalMode and
+	// GoalContextUserPromptText.
+	feedback := GoalFeedback("[System note: the previous loop failed; continue the task]")
+	summaries := GoalLoopSummaries{
+		{Loop: 1, Text: "explored the parser"},
+		{Loop: 2, Text: "fixed the boundary bug"},
+	}
+	var capturedState generators.State
+	generateWithResultWithStats := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() codetypes.PartsProvider { return mockPartsProvider{} },
+		func() flags.Chats { return flags.Chats{"do the task"} },
+		func() flags.MaxInitTokens { return flags.MaxInitTokens(1 << 20) },
+		func() *records.Recorder { return nil },
+		func() GoalFeedback { return feedback },
+		func() GoalLoopSummaries { return summaries },
+		func() generators.GetDefaultGenerator {
+			return func() (generators.Generator, error) {
+				return &restateThresholdGenerator{}, nil
+			}
+		},
+		func() Run {
+			return func(ctx context.Context, opts RunOptions, result *Result) iter.Seq2[*tree.Tree, error] {
+				capturedState = opts.InitialState
+				return func(yield func(*tree.Tree, error) bool) {}
+			}
+		},
+	).Get[GenerateWithResultWithStats]()
+	_, _, err := generateWithResultWithStats(context.Background(), &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var userContext strings.Builder
+	for content := range capturedState.Contents() {
+		for _, part := range content.Parts {
+			if text, ok := part.(generators.Text); ok {
+				userContext.WriteString(string(text))
+			}
+		}
+	}
+	got := userContext.String()
+	summaryIdx := strings.Index(got, "- Loop 1: explored the parser")
+	if summaryIdx < 0 {
+		t.Fatalf("the initial user context must carry the summaries, got %q", got)
+	}
+	if !strings.Contains(got, "- Loop 2: fixed the boundary bug") {
+		t.Fatalf("the initial user context must carry every summary, got %q", got)
+	}
+	feedbackIdx := strings.Index(got, string(feedback))
+	if feedbackIdx < 0 {
+		t.Fatalf("the initial user context must carry the feedback, got %q", got)
+	}
+	if summaryIdx > feedbackIdx {
+		t.Fatalf("the summaries must precede the feedback, got %q", got)
+	}
+	if !strings.HasSuffix(got, "do the task") {
+		t.Fatalf("the chat input must stay the last user content, got %q", got)
+	}
+	systemPrompt := capturedState.SystemPrompt()
+	if strings.Contains(systemPrompt, "- Loop 1: explored the parser") ||
+		strings.Contains(systemPrompt, string(feedback)) {
+		t.Fatalf("the system prompt must not carry the cross-loop material, got %q", systemPrompt)
+	}
+}
+
 func TestCollectAttemptStats(t *testing.T) {
 	t.Run("MultipleUsagePartsSingleAttempt", func(t *testing.T) {
 		// Simulating Gemini streaming which emits multiple Usage parts in one attempt.

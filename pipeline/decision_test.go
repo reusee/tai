@@ -127,14 +127,14 @@ func TestSystemPromptIntroducesCodesPromptOnlyForProgrammingTask(t *testing.T) {
 }
 
 func TestGoalSystemPromptIntroducesCodesPromptOnlyForProgrammingTask(t *testing.T) {
-	without := string(GoalSystemPromptText(CodesComponents{}, "", nil, false))
+	without := string(GoalSystemPromptText(CodesComponents{}, false))
 	if strings.Contains(without, prompts.Codes) {
 		t.Fatal("a non-programming task must not introduce the codes base prompt")
 	}
 	if !strings.Contains(without, "Goal-Directed Multi-Loop Execution") {
 		t.Fatal("the goal system prompt must stay included")
 	}
-	with := string(GoalSystemPromptText(CodesComponents{}, "", nil, true))
+	with := string(GoalSystemPromptText(CodesComponents{}, true))
 	if !strings.HasPrefix(with, prompts.Codes) {
 		t.Fatal("a programming task must introduce the codes base prompt")
 	}

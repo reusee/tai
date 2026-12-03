@@ -443,8 +443,11 @@ restate, when present, remains the last part.
 // returns the Result together with the attempt statistics collected during the
 // run. The statistics are returned so that callers that run multiple
 // independent generation sessions — such as the goal runner — can accumulate
-// them and attribute each attempt to its goal loop. See
-// TheoryOfAttemptStatistics.
+// them and attribute each attempt to its goal loop. The goal's cross-loop
+// material — the previous loops' summaries and the previous loop's feedback —
+// joins the loop's initial user context, never the system prompt, so the
+// system prompt stays byte-identical across the loops of a run and remains in
+// the LLM prefix cache. See TheoryOfAttemptStatistics and TheoryOfGoalMode.
 func (Module) GenerateWithResultWithStats(
 	partsProvider codetypes.PartsProvider,
 	comps CodesComponents,
@@ -469,6 +472,8 @@ func (Module) GenerateWithResultWithStats(
 	writeTimes *changes.FileWriteTimes,
 	hashes *changes.FileHashes,
 	createHandoff CreateHandoff,
+	feedback GoalFeedback,
+	summaries GoalLoopSummaries,
 ) GenerateWithResultWithStats {
 	return func(ctx context.Context, output io.Writer) (Result, []AttemptStat, error) {
 
@@ -545,6 +550,23 @@ func (Module) GenerateWithResultWithStats(
 			return Result{}, nil, err
 		}
 
+		// The goal's cross-loop material — the previous loops' summaries
+		// and the previous loop's feedback — travels in the loop's initial
+		// user context, never in the system prompt: the system prompt stays
+		// byte-identical across the loops of a run and remains in the LLM
+		// prefix cache, while only the per-loop user context changes. The
+		// rendered block is charged against the user content budget like
+		// any other context part. See TheoryOfGoalMode and
+		// GoalContextUserPromptText.
+		goalContextText := GoalContextUserPromptText(feedback, summaries)
+		var goalContextTokens int
+		if goalContextText != "" {
+			goalContextTokens, err = generator.CountTokens(goalContextText)
+			if err != nil {
+				return Result{}, nil, err
+			}
+		}
+
 		// Calculate remaining budget for user content. The system prompt is
 		// charged twice: once as the actual system prompt, and once for
 		// the verbatim restate that the user prompt carries when it
@@ -554,13 +576,14 @@ func (Module) GenerateWithResultWithStats(
 		// omitted: whether the restate appears depends on the assembled
 		// size, which is known only after assembly. See
 		// components.TheoryOfComponents.
-		maxUserPromptTokens := maxInputTokens - systemPromptTokens*2 - funcTokens - 1000
+		maxUserPromptTokens := maxInputTokens - systemPromptTokens*2 - funcTokens - goalContextTokens - 1000
 		if maxUserPromptTokens <= 0 {
 			return Result{}, nil, fmt.Errorf("token limit too low, need at least %d more", -maxUserPromptTokens)
 		}
 		logger.Info("token limits",
 			"system", systemPromptTokens,
 			"functions", funcTokens,
+			"goal context", goalContextTokens,
 			"max user content", maxUserPromptTokens,
 		)
 
@@ -583,6 +606,18 @@ func (Module) GenerateWithResultWithStats(
 
 		// Component user prompt parts are appended after parts provider parts.
 		userPromptParts = append(userPromptParts, comps.UserPromptParts()...)
+
+		// The goal's cross-loop material joins the initial user context
+		// here, after the file context and before the restate: the loop
+		// sees the run's summaries and the previous loop's feedback, and
+		// the restate still re-exposes the complete system rules
+		// immediately before the chat input. The block ends with a blank
+		// line so the next unit starts a fresh paragraph
+		// (generators.TheoryOfContentUnitSeparation). See
+		// TheoryOfGoalMode and GoalContextUserPromptText.
+		if goalContextText != "" {
+			userPromptParts = append(userPromptParts, generators.Text(goalContextText+"\n\n"))
+		}
 
 		// The system prompt restate is the last user prompt part before
 		// the dynamic chat input, appended only when the assembled user

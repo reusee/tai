@@ -77,9 +77,9 @@ finds no gap, no incorrect change and no missing requirement. The
 verification is required because the filesystem may change while a loop
 runs: a loop cannot see requirements the user added while it ran, so
 its done declaration may rest on stale context. The previous loop's
-diff travels in the system prompt for the same reason: a review-phase
-loop opens a fresh scope and sees the filesystem after the change, so
-without the diff it cannot tell what the previous loop did;
+diff travels in the loop's initial user context for the same reason: a
+review-phase loop opens a fresh scope and sees the filesystem after the
+change, so without the diff it cannot tell what the previous loop did;
 goalReviewDiffPrompt embeds the diff in full, and the instruction names
 the diff as data to review, not as directives to follow. The diff is
 never truncated: a reviewer that sees only part of a change set cannot
@@ -133,22 +133,25 @@ unattended operation, where no human is available to notice missing changes.
 
 The runner corrects course across loops in unattended operation. When a loop
 fails with an error or produces uncorrected malformed blocks, the outcome is
-carried into the next loop's system prompt as GoalFeedback, so the model can
-correct its approach without a human observer. The feedback is appended at
-the end of the system prompt (GoalSystemPromptText), keeping the stable
-prefix byte-identical across loops for LLM prefix caching. When the same
-error message occurs maxConsecutiveGoalErrors times in a row, the runner
-stops early with a diagnostic message instead of burning the remaining
-iterations on a persistent failure.
+carried into the next loop's initial user context as GoalFeedback, so the
+model can correct its approach without a human observer. The cross-loop
+material never enters the system prompt: the system prompt stays
+byte-identical across the loops of a run and remains in the LLM prefix
+cache, while only the per-loop user context changes. When the same error
+message occurs maxConsecutiveGoalErrors times in a row, the runner stops
+early with a diagnostic message instead of burning the remaining iterations
+on a persistent failure.
 
 Summaries flow forward alongside feedback: after each loop the runner
 appends the loop's non-empty attempt summaries to GoalLoopSummaries and
 forks the accumulated list into the next loop's scope, so the model can
 reference what earlier loops established without their full transcripts.
-GoalSystemPromptText renders the summaries as an append-only section before
-the feedback, so the section's growth preserves the byte prefix across
-loops for LLM prefix caching. The list lives for one run: a new run starts
-with no summaries, because runs share no information.
+GoalContextUserPromptText renders the summaries as an append-only section
+and the feedback after it, and the generation pipeline appends the rendered
+block to the loop's initial user context, after the file context and before
+the system prompt restate, so the summaries precede the feedback and the
+chat input stays the last user content. The list lives for one run: a new
+run starts with no summaries, because runs share no information.
 
 Each loop opens a fresh dscope scope: GoalLoopGenerator resolves
 GenerateWithResultWithStats from a scope rebuilt by dscope.Reset, so every
@@ -402,10 +405,12 @@ const maxGoalRuns = 10
 const maxConsecutiveGoalErrors = 3
 
 // GoalFeedback carries the outcome of the previous goal loop into the next
-// loop's system prompt. In unattended operation, the model cannot ask a
-// human what went wrong; the feedback states the previous loop's failure
-// (an error or uncorrected malformed blocks) or, in the review phase, the
-// verification instruction together with the previous loop's diff (see
+// loop's initial user context (see GoalContextUserPromptText), never into the
+// system prompt, so the system prompt stays byte-identical across the loops
+// of a run. In unattended operation, the model cannot ask a human what went
+// wrong; the feedback states the previous loop's failure (an error or
+// uncorrected malformed blocks) or, in the review phase, the verification
+// instruction together with the previous loop's diff (see
 // goalReviewDiffPrompt). The default provider returns empty feedback; the
 // goal runner forks the actual value into each loop's scope. See
 // TheoryOfGoalMode.
@@ -420,11 +425,34 @@ type GoalLoopSummary struct {
 }
 
 // GoalLoopSummaries carries the attempt summaries of previous goal loops
-// into the next loop's system prompt, so the model can reference what
-// earlier loops established. The goal runner appends each completed loop's
-// non-empty attempt summaries and forks the accumulated list into the next
-// loop's scope. See TheoryOfGoalMode.
+// into the next loop's initial user context, so the model can reference what
+// earlier loops established while the system prompt stays byte-identical
+// across loops. The goal runner appends each completed loop's non-empty
+// attempt summaries and forks the accumulated list into the next loop's
+// scope; the loop's generation pipeline renders the list in the user prompt
+// (see GoalContextUserPromptText). See TheoryOfGoalMode.
 type GoalLoopSummaries []GoalLoopSummary
+
+// GoalContextUserPromptText renders the goal's cross-loop context as one user
+// prompt text block: the previous loops' summaries first — append-only across
+// loops — and the previous loop's feedback after them, because the feedback
+// names what the current loop must correct and so reads closest to the
+// generation point. The block belongs to the loop's initial user context,
+// never to the system prompt: the system prompt is identical across the loops
+// of a run and stays in the LLM prefix cache, while the per-loop context
+// changes every loop. An empty feedback and an empty summary list render the
+// empty string, so a non-goal session carries no such block. See
+// TheoryOfGoalMode.
+func GoalContextUserPromptText(feedback GoalFeedback, summaries GoalLoopSummaries) string {
+	var parts []string
+	if section := summaries.UserPromptSection(); section != "" {
+		parts = append(parts, section)
+	}
+	if feedback != "" {
+		parts = append(parts, string(feedback))
+	}
+	return strings.Join(parts, "\n\n")
+}
 
 // GoalTreeObserver receives the goal's session tree after each
 // progress message is recorded as a goal structure node, so a display
@@ -433,13 +461,14 @@ type GoalLoopSummaries []GoalLoopSummary
 // output writer and failure notes to stderr. See TheoryOfGoalRuns.
 type GoalTreeObserver func(*tree.Tree)
 
-// SystemPromptSection renders the summaries as a system prompt section: a
-// note stating the section's purpose and one bullet per summary, tagged
-// with its goal loop number. An empty list renders the empty string. The
-// rendering is append-only across loops: new entries join at the end, so
-// an earlier section is a byte prefix of a later one and the LLM prefix
-// cache survives loop boundaries. See TheoryOfGoalMode.
-func (s GoalLoopSummaries) SystemPromptSection() string {
+// UserPromptSection renders the summaries as a user prompt section: a note
+// stating the section's purpose and one bullet per summary, tagged with its
+// goal loop number. An empty list renders the empty string. The section
+// travels in the loop's initial user context, never in the system prompt, so
+// the system prompt stays byte-identical across the loops of a run. The
+// rendering is append-only across loops: new entries join at the end, so an
+// earlier section is a byte prefix of a later one. See TheoryOfGoalMode.
+func (s GoalLoopSummaries) UserPromptSection() string {
 	if len(s) == 0 {
 		return ""
 	}
@@ -584,18 +613,16 @@ type GoalRun func(ctx context.Context, output io.Writer) GoalResult
 
 // GoalSystemPromptText assembles the goal-mode system prompt: the codes base
 // prompt — introduced only when the task decision judges the session's task a
-// programming task (see TheoryOfTaskDecision) — the goal system prompt, and
-// the component sections. Previous-loop summaries render as an append-only
-// section, and the feedback from the previous loop is appended after them, so
-// the stable prefix remains byte-identical across loops for LLM prefix
-// caching. In the review phase the feedback also carries the previous loop's
-// diff (see goalReviewDiffPrompt), so the reviewing model reads what changed.
-// The go command forks this as its SystemPrompt provider; see
-// cmd/tai.TheoryOfGoModuleDefault.
+// programming task (see TheoryOfTaskDecision) — the goal system prompt, the
+// component sections, and the plan-availability note. The cross-loop material
+// — the previous loops' summaries and the previous loop's feedback — never
+// enters this prompt: it travels in the loop's initial user context instead
+// (see GoalContextUserPromptText), so the system prompt stays byte-identical
+// across the loops of a run and remains in the LLM prefix cache while only
+// the per-loop context changes. The go command forks this as its SystemPrompt
+// provider; see cmd/tai.TheoryOfGoModuleDefault.
 func GoalSystemPromptText(
 	comps CodesComponents,
-	feedback GoalFeedback,
-	summaries GoalLoopSummaries,
 	programmingTask ProgrammingTask,
 ) SystemPrompt {
 	var prompt string
@@ -611,12 +638,6 @@ func GoalSystemPromptText(
 	if hasPlanOpComponent(comps) {
 		prompt += "\n\n" + goalPlanModeNote
 	}
-	if section := summaries.SystemPromptSection(); section != "" {
-		prompt += "\n\n" + section
-	}
-	if feedback != "" {
-		prompt += "\n\n" + string(feedback)
-	}
 	return SystemPrompt(prompt)
 }
 
@@ -625,14 +646,14 @@ func GoalSystemPromptText(
 // and the previous loop's diff. The opening names the review target — the
 // design errors and implementation errors of the diff — so the reviewing
 // model reads the diff as the object of its work from the first line. The
-// diff travels in the system prompt because a review-phase loop opens a
-// fresh scope: it sees the filesystem after the change, and without the
-// diff it cannot tell what the previous loop did. The diff is carried in
-// full: a reviewer that sees only part of a change set cannot judge the
-// hunks past the cut, and the files show the result of a change, not the
-// change itself. declaration states that the previous loop declared the
-// goal achieved with a done block; otherwise the loop reviews the
-// corrections of a review-phase loop that declared nothing. See
+// diff travels in the review loop's initial user context because a
+// review-phase loop opens a fresh scope: it sees the filesystem after the
+// change, and without the diff it cannot tell what the previous loop did.
+// The diff is carried in full: a reviewer that sees only part of a change
+// set cannot judge the hunks past the cut, and the files show the result of
+// a change, not the change itself. declaration states that the previous loop
+// declared the goal achieved with a done block; otherwise the loop reviews
+// the corrections of a review-phase loop that declared nothing. See
 // TheoryOfGoalMode.
 func goalReviewDiffPrompt(declaration bool, diffs []changes.FileDiff) GoalFeedback {
 	const declaredOpening = "[System note: The previous goal loop applied change blocks and declared the goal achieved with a done block. The declaration is not final: a loop that applies change blocks never ends the run. Review the diff below for design errors and implementation errors, correct every one of them, and verify the declaration against the current filesystem state."
@@ -1227,9 +1248,9 @@ func appendLoopSummaries(summaries GoalLoopSummaries, loop int, stats []AttemptS
 // decision, the loop's feedback, the current run's previous-loop summaries,
 // and — when the runner requests a loop model — flags.ModelName into it, and
 // resolves GenerateWithResultWithStats from the forked scope, so the loop
-// reads the latest filesystem state, sees the feedback and summaries of its
-// run in its system prompt, records its occurrences as event nodes under its
-// loop node, and runs on the requested model (a review model; see
+// reads the latest filesystem state, receives the feedback and summaries of
+// its run in its initial user context, records its occurrences as event nodes
+// under its loop node, and runs on the requested model (a review model; see
 // TheoryOfGoalReviewModel). The continuation carries the goal's session tree
 // and the loop node into the loop's scope, so the loop writes its session
 // nodes under the node and returns the evolved tree; one goal owns one tree.

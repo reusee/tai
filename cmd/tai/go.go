@@ -52,11 +52,9 @@ var GoModuleCommand = apps.New("go_module", "",
 	},
 	func(
 		comps pipeline.CodesComponents,
-		feedback pipeline.GoalFeedback,
-		summaries pipeline.GoalLoopSummaries,
 		programmingTask pipeline.ProgrammingTask,
 	) pipeline.SystemPrompt {
-		return pipeline.GoalSystemPromptText(comps, feedback, summaries, programmingTask)
+		return pipeline.GoalSystemPromptText(comps, programmingTask)
 	},
 )
 
