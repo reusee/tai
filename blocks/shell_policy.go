@@ -14,31 +14,35 @@ import (
 // permission semantics, its exact matching rule, and its normalization.
 const TheoryOfShellAllowlist = `
 The shell allowlist lets the user decide which commands the model may
-run. A configured list is the permission grant and is authoritative:
-shell block processing is enabled when the shell flag is set or the list
-is configured, and with a configured list only the listed commands run.
-An empty list keeps the previous behavior, so an unconfigured session is
-unchanged.
+run when the -shell flag is absent. It never narrows the flag: the flag
+is a grant of every command, so a session started with it runs any
+command the structural validator accepts, whatever the list says. The
+list is the permission grant of a session without the flag: shell block
+processing is enabled by the list alone, and exactly the listed commands
+run. An empty list leaves the shell flag in charge, so an unconfigured
+session is unchanged.
 
 An entry matches a command when the two are equal after trimming
 surrounding whitespace. Exact matching keeps the list safe to reason
 about: a rule language — prefix, glob, argument constraints — matches
 commands the user did not intend.
 
-The list narrows what may run and never widens it: the structural
-validator still runs on every listed command. Entries are trimmed,
-deduplicated, and sorted for both matching and prompt rendering, so
-equal configurations produce byte-identical prompts and the LLM prefix
-cache survives.
+Within a session without the flag, the list narrows what may run and
+never widens it: the structural validator still runs on every listed
+command. Entries are trimmed, deduplicated, and sorted for both matching
+and prompt rendering, so equal configurations produce byte-identical
+prompts and the LLM prefix cache survives.
 `
 
 var _ configs.Config = AllowedShellCommands(nil)
 
-// AllowedShellCommands lists the shell commands the model may execute,
-// read from the allowed_shell_commands config path. A configured list is
-// the user's own decision to let the model run the listed commands, so it
-// enables shell block processing by itself; an empty list leaves the
-// shell flag in charge. See TheoryOfShellAllowlist.
+// AllowedShellCommands lists the shell commands the model may execute
+// without the -shell flag, read from the allowed_shell_commands config
+// path. A configured list is the user's own decision to let the model run
+// the listed commands, so it enables shell block processing by itself
+// when the flag is absent; the flag grants every command and the list
+// does not narrow it; an empty list leaves the flag in charge. See
+// TheoryOfShellAllowlist.
 type AllowedShellCommands []string
 
 func (a AllowedShellCommands) ConfigPaths() []string {
@@ -94,6 +98,18 @@ func (a AllowedShellCommands) Allows(cmd string) bool {
 // the model run them.
 func (a AllowedShellCommands) ShellEnabled(shell bool) bool {
 	return shell || a.Configured()
+}
+
+// Effective returns the allowlist that governs a session with the given
+// shell flag. The flag grants every command, so a session with it carries
+// no allowlist and the list never narrows the flag's behavior; without the
+// flag the configured list is the only permission grant and is returned
+// unchanged, so its commands still run. See TheoryOfShellAllowlist.
+func (a AllowedShellCommands) Effective(shell bool) AllowedShellCommands {
+	if shell {
+		return nil
+	}
+	return a
 }
 
 // rejectionText renders the user content returned when the allowlist
@@ -168,9 +184,11 @@ const shellPromptTail = `- If a command is rejected, the error message will be r
 // ShellBlockPrompt returns the shell block system prompt for the given
 // allowlist: an unconfigured list yields the default prompt, and a
 // configured list yields the allowlist policy, which names every command
-// the model may run and keeps the structural rules. The prompt teaches
-// the policy the executor enforces, so the model neither discovers the
-// list by rejection rounds nor emits blocked commands from habit. See
+// the model may run and keeps the structural rules. A session started
+// with the -shell flag passes an empty list here, because the flag grants
+// every command and the list must not narrow it. The prompt teaches the
+// policy the executor enforces, so the model neither discovers the list
+// by rejection rounds nor emits blocked commands from habit. See
 // TheoryOfShellAllowlist.
 func ShellBlockPrompt(allowed AllowedShellCommands) string {
 	if !allowed.Configured() {

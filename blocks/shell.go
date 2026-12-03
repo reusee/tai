@@ -23,9 +23,11 @@ Only the caller's context cancellation ends a command. This enables the
 model to run tests, check build status, and verify its own changes
 without human intervention. Shell execution is disabled
 by default for safety: the -shell flag enables it, and a configured
-command allowlist enables it by itself, because the user who lists
-commands has already decided to let the model run them (see
-TheoryOfShellAllowlist).
+command allowlist enables it by itself when the flag is absent, because
+the user who lists commands has already decided to let the model run
+them (see TheoryOfShellAllowlist). The flag is a grant of every command:
+a session started with it ignores the list, and the list never narrows
+the flag's behavior.
 
 The turn-based semantics are the critical design constraint: shell output is
 delivered only in the NEXT round, never in the response that contains the
@@ -37,10 +39,11 @@ on change or ingest content that depends on the output, and the summary-first
 stop rule — and for the policy the session runs under; neither is repeated
 here.
 
-Two gates precede execution: the allowlist, which is the user's own
-permission decision and never widens what may run, and the structural
-validator (security.ValidateShellCommand), which applies to every command
-including the listed ones. ShellBlockPrompt states the validator's rules
+Two gates precede execution: the allowlist of a session without the flag —
+the user's own permission decision, which narrows what may run and never
+widens it — and the structural validator (security.ValidateShellCommand),
+which applies to every command, whether the allowlist listed it or the flag
+granted it. ShellBlockPrompt states the validator's rules
 themselves — the rejected shell constructs, every output redirection form,
 the empty command, the bare assignment, disown, the rejected rm targets,
 and the recursive check of nested substitutions — so the model reads the
@@ -66,9 +69,10 @@ tests, builds, and their status. See TheoryOfIngestBlocks for the reader
 kinds and the preference rule the two prompts share.
 `
 
-// ShellBlockSystemPrompt is the shell block prompt of a session without a
-// configured allowlist: any program may run, filtered only by the
-// structural rules. See ShellBlockPrompt and TheoryOfShellAllowlist.
+// ShellBlockSystemPrompt is the shell block prompt of a session that
+// grants every command: the -shell flag, or no configured allowlist. Any
+// program may run, filtered only by the structural rules. See
+// ShellBlockPrompt and TheoryOfShellAllowlist.
 const ShellBlockSystemPrompt = shellPromptHead + shellAnyProgramPolicy + shellPromptTail
 
 // executeShellCommand runs a shell command and returns the combined

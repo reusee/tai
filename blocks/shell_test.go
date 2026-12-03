@@ -319,6 +319,12 @@ func TestAllowedShellCommands(t *testing.T) {
 	if !allowed.ShellEnabled(false) {
 		t.Fatal("a configured list enables shell blocks by itself")
 	}
+	if got := allowed.Effective(true); got.Configured() || !got.Allows("git push") {
+		t.Fatal("the shell flag must override the allowlist")
+	}
+	if got := allowed.Effective(false); !got.Allows("git status") || got.Allows("git push") {
+		t.Fatal("without the shell flag the allowlist must govern")
+	}
 }
 
 func TestAllowedShellCommandsHandleConfig(t *testing.T) {

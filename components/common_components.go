@@ -22,8 +22,12 @@ pipelines.
 Shell processing is enabled by the shell flag or by a configured command
 allowlist, which is the user's own decision to let the model run the listed
 commands: the component carries the matching policy prompt and enforces the
-allowlist on every block. An unconfigured allowlist keeps the previous
-behavior, so a session without either switch is unchanged. See
+allowlist on every block of a session without the flag. The -shell flag
+grants every command, so the allowlist never narrows it: the common
+components derive one effective allowlist from the flag and pass the same
+value to the prompt and the executor, so the prompt never states a
+restriction the executor does not enforce. An unconfigured allowlist keeps
+the previous behavior, so a session without either switch is unchanged. See
 blocks.TheoryOfShellAllowlist. The component also carries one background
 shell task registry per generation session, so a command a round starts with
 op=background is collectable in a later round of the same session (see
@@ -43,20 +47,27 @@ legitimate long workflows are never aborted mid-task by an internal bound.
 // command: shell and continue. The shell component is present when shell
 // block processing is enabled — the shell flag, or a configured command
 // allowlist, which is the user's own decision to let the model run the
-// listed commands (see blocks.TheoryOfShellAllowlist). The component
-// carries the policy prompt and enforces the allowlist on every block. It
-// also carries one background shell task registry for the session, so a
-// task a round starts with op=background is collectable in a later round
-// (see blocks.TheoryOfShellTasks). See TheoryOfCommonComponents.
+// listed commands (see blocks.TheoryOfShellAllowlist). The -shell flag
+// grants every command, so the allowlist governs only a session without
+// the flag: the component derives one effective allowlist and passes the
+// same value to the prompt and the executor. It also carries one
+// background shell task registry for the session, so a task a round
+// starts with op=background is collectable in a later round (see
+// blocks.TheoryOfShellTasks). See TheoryOfCommonComponents.
 func CommonComponents(shell bool, allowed blocks.AllowedShellCommands) ComponentSet {
 	var comps ComponentSet
+	// The -shell flag grants every command, so the allowlist governs only
+	// a session without the flag. One effective list feeds both the
+	// prompt and the executor, so the prompt never states a restriction
+	// the executor does not enforce. See blocks.TheoryOfShellAllowlist.
+	effective := allowed.Effective(shell)
 	if allowed.ShellEnabled(shell) {
 		tasks := blocks.NewShellTasks()
 		comps = append(comps, Component{
 			Kind:          "shell",
-			PromptSection: blocks.ShellBlockPrompt(allowed),
+			PromptSection: blocks.ShellBlockPrompt(effective),
 			Process: func(ctx context.Context, pctx *ProcessContext) ProcessResult {
-				parts, err := blocks.ProcessShellBlocks(pctx.Blocks, ctx, allowed, tasks)
+				parts, err := blocks.ProcessShellBlocks(pctx.Blocks, ctx, effective, tasks)
 				return ProcessResult{Parts: parts, Err: err}
 			},
 		})

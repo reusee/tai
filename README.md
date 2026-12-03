@@ -124,7 +124,7 @@ A model name is one of: a generator name or alias from your configuration, a var
 | Flag | Description |
 |------|-------------|
 | `-apply` / `-no-apply` | Apply change blocks to the working tree during generation. On by default |
-| `-shell` / `-no-shell` | Enable shell command execution |
+| `-shell` / `-no-shell` | Enable shell command execution. The flag grants every command; `allowed_shell_commands` applies only without it |
 | `-no-memory` / `-no-mem` | Disable user profile memory persistence (`ai` command) |
 | `-record` / `-no-record` | Record interaction sessions for later analysis |
 | `-repl` | Start the Starlark debug REPL instead of a generation run (Go module default command) |
@@ -317,7 +317,7 @@ cmd_ai: {
 
 ### Shell command allowlist
 
-`allowed_shell_commands` names the shell commands the model may run. Listing commands enables shell execution by itself and restricts execution to the listed commands, each matched as a whole:
+`allowed_shell_commands` names the shell commands the model may run. Listing commands enables shell execution by itself and restricts execution to the listed commands when `-shell` is absent, each matched as a whole. The `-shell` flag grants every command, so with the flag the list has no effect:
 
 ```cue
 allowed_shell_commands: ["git status", "go test ./...", "ls -la"]

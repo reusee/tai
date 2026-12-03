@@ -73,3 +73,28 @@ func TestShellBlockSystemPromptAllowlist(t *testing.T) {
 		t.Fatal("the shell section must list the allowed commands")
 	}
 }
+
+func TestShellBlockSystemPromptShellFlagOverridesAllowlist(t *testing.T) {
+	// The -shell flag grants every command, so the allowlist must not
+	// narrow it: the system prompt states the any-program policy and does
+	// not list the configured commands. See blocks.TheoryOfShellAllowlist.
+	prompt := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() codetypes.PartsProvider { return mockPartsProvider{} },
+		func() flags.Shell { return true },
+		func() blocks.AllowedShellCommands {
+			return blocks.AllowedShellCommands{"git status", "ls -la"}
+		},
+	).Get[SystemPrompt]()
+	if !strings.Contains(string(prompt), "Any program may run") {
+		t.Fatal("the shell flag must render the any-program policy")
+	}
+	if strings.Contains(string(prompt), "  - git status\n") {
+		t.Fatal("the shell flag must not render the allowlist")
+	}
+	if strings.Contains(string(prompt), "shell execution is disabled") {
+		t.Fatal("the shell flag must enable the shell section")
+	}
+}

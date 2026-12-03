@@ -18,11 +18,12 @@ correct and unnecessary — the process already runs inside the container
 sandbox, where the filesystem is read-only except for the working directory,
 the Go and config directories, /tmp, and /dev/shm (see
 TheoryOfContainerIsolation). A session may carry its own command allowlist,
-which only narrows what runs: the blocks layer checks it before this
-validator, and the validator still applies to every listed command (see
-blocks.TheoryOfShellAllowlist). The validator parses the command with
-mvdan.cc/sh/v3 and walks the syntax tree. A command that fails to parse is
-rejected before the walk starts.
+which applies only when the -shell flag is absent and only narrows what runs:
+the blocks layer checks it before this validator, and the validator still
+applies to every listed command. The flag itself grants every command, so the
+list never narrows it (see blocks.TheoryOfShellAllowlist). The validator
+parses the command with mvdan.cc/sh/v3 and walks the syntax tree. A command
+that fails to parse is rejected before the walk starts.
 
 Structural rules: only simple commands (CallExpr) and binary commands are
 accepted — pipelines joined by | or |&, and the && and || lists. Every other
