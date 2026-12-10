@@ -43,8 +43,8 @@ the fetched material stays in the accumulated state for the later rounds
 of the run.
 
 Multi-round generation as the execution model: component-triggered rounds
-(go-src, ingest, shell, go-test), continue blocks, retry rounds,
-plan-driven rounds, and idle rounds all advance the same run. The loop
+(go-src, ingest, shell, go-test), continue blocks, retry rounds, and idle
+rounds all advance the same run. The loop
 executes tasks; it is not a chatbot.
 
 One generation, many blocks: a single response may carry any number of
@@ -67,7 +67,7 @@ Architectural constraints:
   token budget; context is managed solely by pruning, staging, and
   deterministic file ordering. Handoff (TheoryOfHandoff) condenses
   truncated output for one-shot error recovery, not persistent history.
-  Thought summarization (TheoryOfThoughtsSummarize) writes to the user's
+  Thought summarization (TheoryOfThoughtSummarize) writes to the user's
   screen for readability; it never feeds back as compressed context.
 
 - No blind exploration. The initial context always carries the complete
@@ -265,7 +265,7 @@ end, and the terminal teardown happen in that order. See
 cmd/tai.TheoryOfTUIExit.
 `
 
-const errorRetryPrefix = "[System note: An error occurred: %s. This is retry attempt %d of %d. The failed attempt's output was discarded — its structured blocks were NOT applied. If the intended modifications are extensive, partition the work across multiple rounds using continue blocks rather than emitting all changes at once. Re-emit every block you intend to take effect, then correct the issue and continue the ORIGINAL task: the retry exists only to repair this error, not to restart the work — resume the original task exactly where the failed attempt stopped, continue the remaining plan, and do not treat the correction itself as the task's completion.]\n\n"
+const errorRetryPrefix = "[System note: An error occurred: %s. This is retry attempt %d of %d. The failed attempt's output was discarded — its structured blocks were NOT applied. If the intended modifications are extensive, partition the work across multiple rounds using continue blocks rather than emitting all changes at once. Re-emit every block you intend to take effect, then correct the issue and continue the ORIGINAL task: the retry exists only to repair this error, not to restart the work — resume the original task exactly where the failed attempt stopped, continue the remaining work, and do not treat the correction itself as the task's completion.]\n\n"
 
 const defaultMaxRetries = 3
 
@@ -429,17 +429,6 @@ type loopState struct {
 	// consumed by the shared block-correction decision and cleared
 	// after it. See TheoryOfSessionTree and TheoryOfUnknownBlockKinds.
 	namingErrs []string
-
-	// planRoot names this loop's plan tree's root node when plan mode is
-	// active; empty otherwise. The root is derived from the session
-	// parent — the loop node of a goal run, the tree's root for a fresh
-	// run — so each loop owns its plan and no plan carries across
-	// loops. See TheoryOfPlan.
-	planRoot string
-	// planCompletionNotified records that the plan-complete feedback was
-	// already produced, so the completion notice triggers exactly one
-	// closing round. See TheoryOfPlan.
-	planCompletionNotified bool
 }
 
 // buildContinueReason describes why the generation loop continues to
@@ -1144,10 +1133,10 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 	// collected blocks, so each component consumes its blocks' own
 	// outcomes in block order; the failed attempt's futures were
 	// discarded with its blocks at the attempt reset. The session
-	// tree is threaded through the tree-writing components, and the
-	// session parent travels with it so plan-tree components derive
-	// the loop's plan root from it. See
-	// components.TheoryOfReadOnlyPrefetch and TheoryOfSessionTree.
+	// tree is threaded through the tree-writing components, together
+	// with the session parent that anchors the session's own nodes.
+	// See components.TheoryOfReadOnlyPrefetch and
+	// TheoryOfSessionTree.
 	var generationRemaining []blocks.Block
 	var combinedParts []generators.Part
 	var outputs []components.ComponentOutput
@@ -1174,40 +1163,6 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 	if len(correctionParts) > 0 {
 		combinedParts = append(correctionParts, combinedParts...)
 		triggered = true
-	}
-
-	// Plan-driven flow: while the plan carries entries, the plan tree
-	// selects the next pending entry as every round's feedback. The
-	// model decides whether to plan: an empty plan produces no plan
-	// feedback, so a simple task runs with continue blocks alone. A
-	// complete plan triggers exactly one closing round — the
-	// completion notice — and the session ends on the round after it.
-	// An un-updated plan re-provides the same entry: not updating the
-	// plan means the work is not done. The plan root belongs to this
-	// loop: it derives from the session parent, so a goal loop plans
-	// its own work and never inherits a previous loop's plan. See
-	// TheoryOfPlan.
-	if ls.opts.PlanMode && len(ls.opts.Components) > 0 {
-		if ls.planRoot == "" {
-			ls.planRoot = planRootNameOf(ls.sessionRoot)
-		}
-		planParts, planComplete := planFeedback(ls.sessionTree, ls.planRoot, ls.planCompletionNotified)
-		planContinue := true
-		if planComplete {
-			if ls.planCompletionNotified {
-				planContinue = false
-			} else {
-				ls.planCompletionNotified = true
-			}
-		} else {
-			// The plan reopened or was restructured: a later completion
-			// delivers the notice again.
-			ls.planCompletionNotified = false
-		}
-		if planContinue && len(planParts) > 0 {
-			combinedParts = append(combinedParts, planParts...)
-			triggered = true
-		}
 	}
 
 	if triggered {
@@ -1570,11 +1525,6 @@ type RunOptions struct {
 	// MaxGenerations limits the number of generations. 0 means
 	// unlimited.
 	MaxGenerations int
-	// PlanMode enables the plan-driven flow: when the plan tree carries
-	// entries, the program feeds the next pending entry as every round's
-	// feedback; the model decides whether to plan — an empty plan
-	// produces no plan feedback. See TheoryOfPlan.
-	PlanMode bool
 
 	// Command names the recording session when this run owns one — a
 	// fresh run, which opens the session through the resolved recorder.

@@ -47,7 +47,7 @@ func TestOpSinkRecordsWrites(t *testing.T) {
 func TestOpSinkRecordsModifyAndDelete(t *testing.T) {
 	ops, sink := opCollector()
 	tr := New().WithOpSink(sink)
-	tr, err := tr.Write("root", "a", TypePlan, AuthorModel, "old")
+	tr, err := tr.Write("root", "a", TypeGoal, AuthorModel, "old")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestOpSinkRecordsModifyAndDelete(t *testing.T) {
 	}
 	modified := (*ops)[1]
 	if modified.Kind != OpModify || modified.Name != "a" || modified.Parent != "root" ||
-		modified.Type != TypePlan || modified.Content != "new" {
+		modified.Type != TypeGoal || modified.Content != "new" {
 		t.Fatalf("unexpected modify operation: %+v", modified)
 	}
 	deleted := (*ops)[2]
@@ -105,8 +105,8 @@ func TestOpSinkRecordsBatchAndKeepsReporting(t *testing.T) {
 	ops, sink := opCollector()
 	tr := New().WithOpSink(sink)
 	tr, err := tr.WriteAll(
-		WriteOp{Parent: "root", Name: "a", Type: TypePlan, Author: AuthorModel, Content: "one"},
-		WriteOp{Parent: "a", Name: "b", Type: TypePlan, Author: AuthorModel, Content: "two"},
+		WriteOp{Parent: "root", Name: "a", Type: TypeGoal, Author: AuthorModel, Content: "one"},
+		WriteOp{Parent: "a", Name: "b", Type: TypeGoal, Author: AuthorModel, Content: "two"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestOpSinkRecordsBatchAndKeepsReporting(t *testing.T) {
 	if (*ops)[0].Name != "a" || (*ops)[1].Name != "b" {
 		t.Fatalf("batch operations are out of order: %+v", *ops)
 	}
-	if _, err := tr.Write("b", "c", TypePlan, AuthorModel, "three"); err != nil {
+	if _, err := tr.Write("b", "c", TypeGoal, AuthorModel, "three"); err != nil {
 		t.Fatal(err)
 	}
 	if len(*ops) != 3 {
@@ -128,17 +128,17 @@ func TestOpSinkRecordsBatchAndKeepsReporting(t *testing.T) {
 func TestOpSinkRecordsMergeGrafts(t *testing.T) {
 	ops, sink := opCollector()
 	tr := New().WithOpSink(sink)
-	tr, err := tr.Write("root", "a", TypePlan, AuthorModel, "one")
+	tr, err := tr.Write("root", "a", TypeGoal, AuthorModel, "one")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	other := New()
-	other, err = other.Write("root", "a", TypePlan, AuthorModel, "one")
+	other, err = other.Write("root", "a", TypeGoal, AuthorModel, "one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err = other.Write("a", "b", TypePlan, AuthorModel, "two")
+	other, err = other.Write("a", "b", TypeGoal, AuthorModel, "two")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,11 +163,11 @@ func TestOpSinkRecordsMergeGrafts(t *testing.T) {
 	}
 
 	conflicting := New()
-	conflicting, err = conflicting.Write("root", "a", TypePlan, AuthorModel, "different")
+	conflicting, err = conflicting.Write("root", "a", TypeGoal, AuthorModel, "different")
 	if err != nil {
 		t.Fatal(err)
 	}
-	conflicting, err = conflicting.Write("root", "z", TypePlan, AuthorModel, "extra")
+	conflicting, err = conflicting.Write("root", "z", TypeGoal, AuthorModel, "extra")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,11 +182,11 @@ func TestOpSinkRecordsMergeGrafts(t *testing.T) {
 func TestOpSinkRecordsAbortAsWrite(t *testing.T) {
 	ops, sink := opCollector()
 	tr := New().WithOpSink(sink)
-	tr, err := tr.Write("root", "plan", TypePlan, AuthorModel, "the plan")
+	tr, err := tr.Write("root", "draft", TypeGoal, AuthorModel, "the draft")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err = tr.Abort("plan", AuthorModel, "superseded")
+	tr, err = tr.Abort("draft", AuthorModel, "superseded")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,11 +194,11 @@ func TestOpSinkRecordsAbortAsWrite(t *testing.T) {
 		t.Fatalf("got %d operations, want 2", len(*ops))
 	}
 	abort := (*ops)[1]
-	if abort.Kind != OpWrite || abort.Type != TypeAbort || abort.Parent != "plan" ||
+	if abort.Kind != OpWrite || abort.Type != TypeAbort || abort.Parent != "draft" ||
 		abort.Author != AuthorModel || abort.Content != "superseded" {
 		t.Fatalf("unexpected abort operation: %+v", abort)
 	}
-	node, ok := tr.Node("plan")
+	node, ok := tr.Node("draft")
 	if !ok || !node.IsAborted() {
 		t.Fatal("the aborted node is not marked aborted")
 	}
@@ -259,7 +259,7 @@ func TestOpSinkProjectionIsNotASession(t *testing.T) {
 func TestReplayRebuildsTree(t *testing.T) {
 	ops, sink := opCollector()
 	tr := New().WithOpSink(sink)
-	tr, err := tr.Write("root", "a", TypePlan, AuthorModel, "one")
+	tr, err := tr.Write("root", "a", TypeGoal, AuthorModel, "one")
 	if err != nil {
 		t.Fatal(err)
 	}

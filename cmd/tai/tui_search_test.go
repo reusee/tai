@@ -61,7 +61,7 @@ func typeSearchKeyword(tu *TUI, keyword string) {
 }
 
 // TestTreeSearchOpensAndCloses verifies the "/" key opens the search
-// bar on the focused tree pane, the bar's row is the one the pane's
+// bar on the focused Tree pane, the bar's row is the one the pane's
 // panel frees, and esc closes the search and restores the full tree.
 // See TheoryOfTreeSearch.
 func TestTreeSearchOpensAndCloses(t *testing.T) {
@@ -73,7 +73,7 @@ func TestTreeSearchOpensAndCloses(t *testing.T) {
 	searching := tu.treeTab.searching
 	boxes := tu.tabs.Boxes(tu.width, tu.height)
 	inset := tu.tabRenderBox(0, boxes[0])
-	searchEl := tu.treeSearchElement(tabTree, boxes[0])
+	searchEl := tu.treeSearchElement(boxes[0])
 	tu.mu.Unlock()
 	if !searching {
 		t.Fatal("/ must open the search bar")

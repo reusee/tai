@@ -497,48 +497,6 @@ func TestRunGoalDoneWithoutChangesEndsRun(t *testing.T) {
 	}
 }
 
-func TestRunGoalDoneIgnoredWhilePlanPending(t *testing.T) {
-	calls := 0
-	result := RunGoal(context.Background(), GoalOptions{
-		Generate: func(ctx context.Context, _ int, feedback GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
-			calls++
-			if calls == 1 {
-				// The declaring loop's own plan root hangs under its
-				// loop node and carries a pending entry.
-				planRoot := planRootNameOf("loop-1")
-				tr, err := tree.New().Write("root", planRoot, tree.TypePlan, tree.AuthorProgram, "objective")
-				if err != nil {
-					t.Fatal(err)
-				}
-				next, err := tr.Write(planRoot, "e1", tree.TypePlan, tree.AuthorModel, "first")
-				if err != nil {
-					t.Fatal(err)
-				}
-				return Result{
-					SessionTree:     next,
-					RemainingBlocks: []blocks.Block{{Kind: "done", Body: "declared while pending"}},
-				}, nil, nil
-			}
-			if calls == 2 && !strings.Contains(string(feedback), "done block was ignored") {
-				t.Fatalf("expected the done-gate feedback in the next loop, got %q", feedback)
-			}
-			return doneResult(), nil, nil
-		},
-	})
-	// The ignored declaration continues into the run's second loop; the
-	// two-loop run then hands the decision to a fresh run, whose single
-	// done loop settles the goal. See TheoryOfGoalRuns.
-	if calls != 3 {
-		t.Fatalf("ran %d loops, want 3: a done block while the plan is pending must not end the run", calls)
-	}
-	if result.LoopsRun != 3 {
-		t.Fatalf("LoopsRun = %d, want 3", result.LoopsRun)
-	}
-	if !result.Achieved {
-		t.Fatal("the later change-free done block must mark the goal achieved")
-	}
-}
-
 // TestGoalReviewDiffPromptCarriesDiff checks the review-phase feedback: the
 // previous loop's diff reaches the next loop's system prompt in full, the
 // declaring case and the corrections case open differently, both name the
@@ -932,7 +890,7 @@ func TestGoalSystemPromptContent(t *testing.T) {
 // teaches the run opener assessment: the first loop of every run compares
 // the current state against the original goal before it modifies any file,
 // and when the goal is already achieved it emits the done block at once
-// with no change block and no plan, ending the run in the goal's terminal
+// with no change block, ending the run in the goal's terminal
 // single-done-loop form. The rule spares rounds that would otherwise redo
 // work the current state already completes. See TheoryOfGoalRuns.
 func TestGoalSystemPromptRunOpenerAssessment(t *testing.T) {
@@ -941,30 +899,10 @@ func TestGoalSystemPromptRunOpenerAssessment(t *testing.T) {
 		"The first loop of every run opens with a gap analysis",
 		"before any file changes",
 		"emit a done block, then a summary block, apply no change block",
-		"start no plan",
-		"even when the plan tree is available",
 		"the goal ends without further runs",
 	} {
 		if !strings.Contains(GoalSystemPrompt, want) {
 			t.Fatalf("GoalSystemPrompt must teach the run opener assessment, missing %q", want)
-		}
-	}
-}
-
-// TestGoalPlanModeNoteRunOpener verifies that the goal plan note states the
-// achieved case: a loop that finds the goal already fully achieved starts no
-// plan, because a finished task has nothing to decompose and a pending plan
-// entry would stand between the loop and the done block that ends its run.
-// The note is the last word on plans in the assembled goal prompt, so the
-// exception belongs there as well as in the run opener assessment. See
-// TheoryOfGoalRuns and TheoryOfPlan.
-func TestGoalPlanModeNoteRunOpener(t *testing.T) {
-	for _, want := range []string{
-		"When the goal is already fully achieved, start no plan",
-		"so the loop emits the done block directly with no plan entry",
-	} {
-		if !strings.Contains(goalPlanModeNote, want) {
-			t.Fatalf("goalPlanModeNote must state the achieved case, missing %q", want)
 		}
 	}
 }
@@ -993,7 +931,7 @@ func TestGoalSystemPromptEconomizesRounds(t *testing.T) {
 func TestGoalSystemPromptCarriesRunLayer(t *testing.T) {
 	for _, want := range []string{
 		"repeats independent runs",
-		"carries no feedback, no summaries, and no plan from an earlier run",
+		"carries no feedback and no summaries from an earlier run",
 		"The goal ends only when a run consists of a single done loop",
 		"takes more than one loop",
 	} {

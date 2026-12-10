@@ -363,11 +363,11 @@ A `tree_colors` rule colors the Tree tab's node lines. Every non-empty field of 
 
 ## Terminal UI
 
-When stdout is a terminal, every generation command runs in a terminal UI. The Tree tab shows the session tree, the Output tab shows model output, the Logs tab shows log records, and the Plan tab appears while the current loop carries a plan.
+When stdout is a terminal, every generation command runs in a terminal UI. The Tree tab shows the session tree, the Output tab shows model output, the Logs tab shows log records.
 
 | Key | Action |
 |-----|--------|
-| `1`, `2`, `3`, `4` | Toggle the tab at that position in the layout |
+| `1`, `2`, `3` | Toggle the tab at that position in the layout |
 | `Tab` | Focus the next expanded tab |
 | `s` | Switch between side-by-side and stacked layout |
 | `v` | Cycle the Tree tab's projection |

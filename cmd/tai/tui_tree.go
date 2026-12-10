@@ -13,18 +13,18 @@ import (
 
 const TheoryOfTabTitleStatus = `
 Tab title status theory (cmd/tai):
-- A tab title's center carries only the tab's fixed name: Tree, Plan,
-  Output, Logs, Record. Every mutable state of the tab goes to the title
+- A tab title's center carries only the tab's fixed name: Tree, Output,
+  Logs, Record. Every mutable state of the tab goes to the title
   row's left side, two cells from the box's left edge, so the name never
   moves while the state changes and the eye finds the state in one place.
 - The left status is a sequence of key value segments joined with " / ":
-  "view all / run 1 / loop 3 / attempt 2" on the Tree tab, "done 2 /
-  pending 2" on the Plan tab, "state generating" on the Output tab,
-  "count 3 / matches 5 / id 2" in the record browser — the matches segment
-  appears while a global search's match list is the view. A segment whose
-  state is unavailable is dropped, so the Tree tab reads "view all" alone
-  when no loop is visible, and "run 1 / loop 3" alone when the visible
-  entry sits under no attempt.
+  "view all / run 1 / loop 3 / attempt 2" on the Tree tab, "state
+  generating" on the Output tab, "count 3 / matches 5 / id 2" in the
+  record browser — the matches segment appears while a global search's
+  match list is the view. A segment whose state is unavailable is
+  dropped, so the Tree tab reads "view all" alone when no loop is
+  visible, and "run 1 / loop 3" alone when the visible entry sits under
+  no attempt.
 - The two leading cells stay untouched, keeping the title row's dim
   strike-through rule intact at the box edge. The status is an overlay
   element over the panel, derived per render like the input bar and
@@ -43,9 +43,9 @@ Tab title status theory (cmd/tai):
   attempt node, number parsed from its content). The run segment appears
   only in a goal session, whose tree nests its loops under run nodes; a
   plain session has no run ancestor and shows the loop segment alone. The
-  Plan tab shows the done and pending entry counts. The Output tab shows
-  the request lifecycle: done, handoff, block processing, or generating. A
-  tab with no mutable state, such as the Logs tab, carries no status.
+  Output tab shows the request lifecycle: done, handoff, block processing,
+  or generating. A tab with no mutable state, such as the Logs tab,
+  carries no status.
 `
 
 const TheoryOfTreeTab = `
@@ -76,9 +76,7 @@ Tree tab theory (cmd/tai):
   after the type fragment. An explicit cycle with the v key (or the
   toolbar button) overrides the width-driven default; when it starts
   from that default, the cycle advances to the projection after the
-  stream form, so the first press lands where the user expects. The
-  width-driven default is the Tree pane's own: the Plan pane's short,
-  shallow tree keeps the tree form at any width.
+  stream form, so the first press lands where the user expects.
 - The stream projection renders every node as one flat line, ordered
   by insert time — the chronological order the nodes were written —
   with no indentation, no fold column, and no expansion: the node's
@@ -171,11 +169,10 @@ Tree tab theory (cmd/tai):
   scroll lives in toggleTreeNodeByName, the one method every expansion
   path routes through, so the invariant cannot regress; collapsing never
   scrolls.
-- The c key folds the focused pane's structure: a tree-shaped pane —
-  the Tree tab or the Plan tab (see TheoryOfTUIDynamicPlanTab) —
-  folds that pane's own nodes the way the Output tab's c key folds
-  its sections (see TheoryOfOutputControls), while every other focus
-  folds the Output tab's sections. For a tree-shaped pane the first
+- The c key folds the focused pane's structure: while the Tree tab holds
+  the focus it folds the tab's own nodes the way the Output tab's c key
+  folds its sections (see TheoryOfOutputControls), and every other focus
+  folds the Output tab's sections. The first
   press snapshots the expanded nodes, folds every node to its
   one-line header, and anchors the view on the node that held the
   pane's top row before the fold, so the items the user was reading
@@ -214,9 +211,7 @@ Tree tab theory (cmd/tai):
   way the rows render.
 - The tab auto-expands on the first consumed node and follows the
   tail; the unseen-dot, focus, and scroll semantics are the taiui tab
-  machine's. The Plan tab shares this rendering, its own pane state,
-  and its own row ranges through the paneIdx parameterization (see
-  TheoryOfTUIDynamicPlanTab).
+  machine's.
 `
 
 const TheoryOfTreeSubtreeFold = `
@@ -245,16 +240,14 @@ Tree tab subtree fold theory (cmd/tai):
   and the attempt jump marker. Hovering the column on a control's row
   renders the glyph reversed, the affordance the content fold column and
   the Output tab's control column show (see TheoryOfOutputControls).
-- Search suspends the fold: while a pane's search is active with a
+- Search suspends the fold: while the Tree pane's search is active with a
   non-empty keyword, the walk does not stop at folded nodes and the
   column paints no glyph, because the search view shows matching paths
   that must stay reachable. The fold state is never discarded, so closing
   the search restores the folded structure unchanged. See
   TheoryOfTreeSearch.
-- The state is per pane: the Tree and Plan panes hold their own subtree
-  folds through the shared pane parameterization (see
-  TheoryOfTUIDynamicPlanTab), and the record browser's tree view shares
-  the same render and press paths (see TheoryOfRecordBrowser).
+- The record browser's tree view shares the same render and press paths.
+  See TheoryOfRecordBrowser.
 `
 
 // treeViewMode selects one projection of the session tree the Tree tab
@@ -370,6 +363,20 @@ func treeControlRow(r treeRowRange, offset, paneHeight int) (int, bool) {
 	return 0, false
 }
 
+// treePaneHitLocked reports whether a press falls inside the expanded
+// Tree tab's content area, below its title row. The caller holds t.mu.
+// See TheoryOfTreeTab.
+func (t *TUI) treePaneHitLocked(x, y int) bool {
+	idx := t.tabIndex(tabTree)
+	if idx < 0 || idx >= len(t.tabs.Expanded) || !t.tabs.Expanded[idx] {
+		return false
+	}
+	// The rendered box is the inset one while the pane searches, so the
+	// press maps onto the rows the panel shows. See TheoryOfTreeSearch.
+	box := t.tabRenderBox(idx, t.tabs.Boxes(t.width, t.height)[idx])
+	return x >= box.Left && x < box.Right && y > box.Top && y < box.Bottom
+}
+
 // treeFloatGlyph replaces a display line's fold column with the fold
 // glyph, reporting whether the replacement applied: the column must
 // hold blank cells — a body row's leading indent — so the glyph never
@@ -420,8 +427,9 @@ type treeTabState struct {
 	modeExplicit bool
 	// paneIdx names the pane's layout index, so the shared tree
 	// rendering and press paths read the pane's scroll state and tab
-	// box; the Tree pane keeps 0, the Plan pane takes its inserted
-	// index. See TheoryOfTUIDynamicPlanTab.
+	// box where they live: the TUI's Tree pane keeps index 0, and the
+	// record browser's tree pane takes its own index. See
+	// TheoryOfTreeTab and TheoryOfRecordBrowser.
 	paneIdx int
 	// expanded records the content fold of each node: whether the
 	// node's own body shows below its header. See TheoryOfTreeTab.
@@ -448,7 +456,7 @@ type treeTabState struct {
 	// form. See TheoryOfTreeTab.
 	timerAbsolute map[string]bool
 
-	// Search state, per tree-shaped pane. See TheoryOfTreeSearch.
+	// Search state. See TheoryOfTreeSearch.
 	searching   bool
 	searchBar   taiui.InputBar
 	searchTree  *tree.Tree
@@ -520,6 +528,19 @@ func attemptNumberOf(content string) (int, bool) {
 		return num, true
 	}
 	return 0, false
+}
+
+// paneScrollLocked returns the scroll state of the tab at idx, or nil
+// when the TUI carries no layout state for it (a TUI built directly as a
+// struct literal in tests). Callers treat nil as a zero state, so the
+// pane arithmetic degrades to offset 0 instead of panicking while the
+// pane's content still renders and its presses still resolve. See
+// TheoryOfTUI.
+func (t *TUI) paneScrollLocked(idx int) *taiui.ScrollState {
+	if idx < 0 || idx >= len(t.scrolls) {
+		return nil
+	}
+	return &t.scrolls[idx]
 }
 
 // treeContentLines returns the node's content as lines with leading
@@ -749,17 +770,13 @@ func (t *TUI) setTree(tr *tree.Tree) {
 		// The scroll-state update is a best-effort follow flag, so a
 		// TUI built without its layout state (direct struct
 		// construction in tests) still consumes the tree. See
-		// TheoryOfTUIDynamicPlanTab.
+		// TheoryOfTUI.
 		idx := t.tabIndex(tabTree)
 		if t.tabs.AutoExpand(idx) && idx >= 0 && idx < len(t.scrolls) {
 			t.scrolls[idx].Follow = true
 		}
 	}
 	t.treeView = tr
-	// The Plan tab's lifecycle follows the tree: the tab opens when the
-	// current loop's plan root appears and closes when the loop ends or
-	// the session ends. See TheoryOfTUIDynamicPlanTab.
-	t.syncPlanTabLocked()
 	t.mu.Unlock()
 	t.notify()
 }
@@ -842,12 +859,9 @@ func (t *TUI) treeDisplay(contentWidth int, base taiui.Color) []taiui.Line {
 	// be narrower than its structure column, the tree form spends
 	// every cell on the classification and hides the content, while
 	// the flat stream form starts the content right after the type
-	// fragment. The default applies to the Tree pane alone — the Plan
-	// pane's short, shallow tree keeps the tree form at any width —
-	// and an explicit cycle with the v key always wins. See
+	// fragment. An explicit cycle with the v key always wins. See
 	// TheoryOfTreeTab.
-	narrow := t.treeTab.paneIdx == t.tabIndex(tabTree) &&
-		!t.treeTab.modeExplicit &&
+	narrow := !t.treeTab.modeExplicit &&
 		contentWidth-align.contentX < align.contentX
 	t.treeTab.narrow = narrow
 	if narrow {
@@ -1204,88 +1218,81 @@ func (t *TUI) toggleLastTreeExpandable() {
 
 // collapseAllTreeNodes folds or restores the Tree pane's nodes — the
 // c key's action while the Tree tab holds the focus. The caller does not
-// hold t.mu. See TheoryOfTreeTab and TheoryOfTUIDynamicPlanTab.
+// hold t.mu. See TheoryOfTreeTab.
 func (t *TUI) collapseAllTreeNodes() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.collapseAllPaneNodesLocked(tabTree)
-}
-
-func (t *TUI) collapseAllPaneNodesLocked(kind tuiTab) {
-	t.withPane(kind, func() {
-		if t.treeView == nil || t.treeTab.mode == treeViewStream {
-			return
+	if t.treeView == nil || t.treeTab.mode == treeViewStream {
+		return
+	}
+	expanded := make(map[string]bool)
+	allCollapsed := true
+	var walk func(n *tree.Node)
+	walk = func(n *tree.Node) {
+		// The expansion map is the authority, not the multi-line
+		// predicate: a node whose one-line header truncates at the
+		// pane width is expandable in the display too, and a manual
+		// expand of it must break the all-collapsed state like any
+		// other expand.
+		if t.treeTab.expanded[n.Name] {
+			expanded[n.Name] = true
+			allCollapsed = false
 		}
-		expanded := make(map[string]bool)
-		allCollapsed := true
-		var walk func(n *tree.Node)
-		walk = func(n *tree.Node) {
-			// The expansion map is the authority, not the multi-line
-			// predicate: a node whose one-line header truncates at the
-			// pane width is expandable in the display too, and a manual
-			// expand of it must break the all-collapsed state like any
-			// other expand.
-			if t.treeTab.expanded[n.Name] {
-				expanded[n.Name] = true
-				allCollapsed = false
-			}
-			for _, c := range n.Children() {
-				walk(c)
-			}
-		}
-		for _, c := range t.treeView.Root().Children() {
+		for _, c := range n.Children() {
 			walk(c)
 		}
-		if allCollapsed && t.treeTab.collapseAllSaved != nil {
-			// Restore the nodes the last fold had expanded. The snapshot
-			// carries only expanded entries, so nodes that arrived after
-			// it keep the default collapsed form.
-			t.treeTab.expanded = make(map[string]bool)
-			for name := range t.treeTab.collapseAllSaved {
-				t.treeTab.expanded[name] = true
-			}
-			// The restored map is the structure the user asked for; the
-			// search's record of earlier states refers to the map the
-			// fold replaced, so it clears with it. See
-			// TheoryOfTreeSearch.
-			t.treeTab.searchExpanded = nil
-			return
+	}
+	for _, c := range t.treeView.Root().Children() {
+		walk(c)
+	}
+	if allCollapsed && t.treeTab.collapseAllSaved != nil {
+		// Restore the nodes the last fold had expanded. The snapshot
+		// carries only expanded entries, so nodes that arrived after
+		// it keep the default collapsed form.
+		t.treeTab.expanded = make(map[string]bool)
+		for name := range t.treeTab.collapseAllSaved {
+			t.treeTab.expanded[name] = true
 		}
-		// Fold branch: snapshot the currently expanded nodes, fold
-		// everything, and anchor the view on the node the pane's top row
-		// belonged to before the fold, so the items the user was reading
-		// stay in view instead of the list jumping to the top. The rows
-		// and the offset both come from the last render, so they agree;
-		// when no node covers that row — the display never rendered —
-		// the offset is left alone and the render's clamp bounds it.
-		t.treeTab.collapseAllSaved = expanded
-		if len(expanded) > 0 {
-			anchorName := ""
-			idx := t.treeTab.paneIdx
-			topRow := 0
-			if sc := t.paneScrollLocked(idx); sc != nil {
-				topRow = sc.Offset
-			}
-			for _, r := range t.treeTab.rows {
-				if topRow >= r.startRow && topRow < r.endRow {
-					anchorName = r.name
-					break
-				}
-			}
-			t.treeTab.expanded = make(map[string]bool)
-			// The fold replaced the map the search recorded its earlier
-			// states against, so the record clears with it. See
-			// TheoryOfTreeSearch.
-			t.treeTab.searchExpanded = nil
-			if anchorName != "" {
-				t.scrollToTreeNode(anchorName)
+		// The restored map is the structure the user asked for; the
+		// search's record of earlier states refers to the map the
+		// fold replaced, so it clears with it. See
+		// TheoryOfTreeSearch.
+		t.treeTab.searchExpanded = nil
+		return
+	}
+	// Fold branch: snapshot the currently expanded nodes, fold
+	// everything, and anchor the view on the node the pane's top row
+	// belonged to before the fold, so the items the user was reading
+	// stay in view instead of the list jumping to the top. The rows
+	// and the offset both come from the last render, so they agree;
+	// when no node covers that row — the display never rendered —
+	// the offset is left alone and the render's clamp bounds it.
+	t.treeTab.collapseAllSaved = expanded
+	if len(expanded) > 0 {
+		anchorName := ""
+		topRow := 0
+		if sc := t.paneScrollLocked(t.tabIndex(tabTree)); sc != nil {
+			topRow = sc.Offset
+		}
+		for _, r := range t.treeTab.rows {
+			if topRow >= r.startRow && topRow < r.endRow {
+				anchorName = r.name
+				break
 			}
 		}
-	})
+		t.treeTab.expanded = make(map[string]bool)
+		// The fold replaced the map the search recorded its earlier
+		// states against, so the record clears with it. See
+		// TheoryOfTreeSearch.
+		t.treeTab.searchExpanded = nil
+		if anchorName != "" {
+			t.scrollToTreeNode(anchorName)
+		}
+	}
 }
 
 func (t *TUI) treeDisplayLine(row int, box taiui.Box) (taiui.Line, bool) {
-	idx := t.treeTab.paneIdx
+	idx := t.tabIndex(tabTree)
 	base := panelStyle.BaseBG
 	if t.tabs.Focus == idx {
 		base = panelStyle.FocusBG
@@ -1304,12 +1311,12 @@ func (t *TUI) treeFoldHoverElement(box taiui.Box, display []taiui.Line) taiui.El
 	if box.Width() <= 0 || box.Height() <= 0 || len(display) == 0 {
 		return nil
 	}
-	idx := t.treeTab.paneIdx
+	idx := t.tabIndex(tabTree)
 	// The pane's leftmost cells carry the subtree control column, whose
 	// glyph the render path paints; the content fold column sits inside
 	// the header text. See TheoryOfTreeSubtreeFold.
 	if t.ctlHoverX >= box.Left && t.ctlHoverX < box.Left+controlColumnWidth {
-		return t.treeSubtreeHoverElement(box, display, idx)
+		return t.treeSubtreeHoverElement(box, display)
 	}
 	options := taiui.DisplayWidthOptions()
 	foldWidth := treeFoldSlotWidth(options)
@@ -1346,10 +1353,11 @@ func (t *TUI) treeFoldHoverElement(box taiui.Box, display []taiui.Line) taiui.El
 // reversed so the press target is visible before any press. It mirrors
 // treeFoldHoverElement for the leftmost column. See
 // TheoryOfTreeSubtreeFold.
-func (t *TUI) treeSubtreeHoverElement(box taiui.Box, display []taiui.Line, idx int) taiui.Element {
+func (t *TUI) treeSubtreeHoverElement(box taiui.Box, display []taiui.Line) taiui.Element {
 	if t.ctlHoverY <= box.Top || t.ctlHoverY >= box.Bottom {
 		return nil
 	}
+	idx := t.tabIndex(tabTree)
 	offset := 0
 	if sc := t.paneScrollLocked(idx); sc != nil {
 		offset = taiui.ClampOffset(sc.Offset, len(display), t.tuiPaneHeight(idx, box))
@@ -1388,7 +1396,7 @@ func treeSubtreeGlyph(collapsed bool) string {
 }
 
 func (t *TUI) floatTreeControls(box taiui.Box, display []taiui.Line) {
-	idx := t.treeTab.paneIdx
+	idx := t.tabIndex(tabTree)
 	if idx < 0 || idx >= len(t.tabs.Expanded) || !t.tabs.Expanded[idx] || t.treeView == nil {
 		return
 	}
@@ -1446,7 +1454,7 @@ func (t *TUI) floatTreeControls(box taiui.Box, display []taiui.Line) {
 }
 
 func (t *TUI) toggleTreeControlAtClick(x, y int) bool {
-	idx := t.treeTab.paneIdx
+	idx := t.tabIndex(tabTree)
 	if idx < 0 || idx >= len(t.tabs.Expanded) || !t.tabs.Expanded[idx] || t.treeView == nil {
 		return false
 	}
@@ -1521,7 +1529,7 @@ func (t *TUI) toggleTreeControlAtClick(x, y int) bool {
 }
 
 func (t *TUI) scrollToTreeNode(name string) {
-	idx := t.treeTab.paneIdx
+	idx := t.tabIndex(tabTree)
 	outer := t.tabs.Boxes(t.width, t.height)[idx]
 	// The rendered box is the inset one while the pane searches; the
 	// scroll bound follows the rendered pane, so the expansion opens
@@ -1538,7 +1546,7 @@ func (t *TUI) scrollToTreeNode(name string) {
 	if sc == nil {
 		// A TUI built without layout state carries nothing to scroll;
 		// the pane still renders and the fold still records itself. See
-		// TheoryOfTUIDynamicPlanTab.
+		// TheoryOfTUI.
 		return
 	}
 	for _, r := range t.treeTab.rows {
@@ -1551,7 +1559,7 @@ func (t *TUI) scrollToTreeNode(name string) {
 	}
 }
 
-// treeAtClick handles a left press in a tree-shaped pane: a press on an
+// treeAtClick handles a left press in the Tree pane: a press on an
 // attempt node's jump marker jumps the Output tab to that attempt's
 // output section; a press on the node's right-aligned time column
 // switches that column between the elapsed fragment and the node's
@@ -1560,12 +1568,10 @@ func (t *TUI) scrollToTreeNode(name string) {
 // single press on the text is inert and reading never expands or folds a
 // node by accident; the fold column is the single-press toggle path (see
 // toggleTreeControlAtClick). Presses outside the pane's content area
-// are no-ops. The pane's own layout index drives the box and the scroll
-// state, so the Plan pane's presses act on the Plan pane. Called with
-// t.mu held. See TheoryOfTreeTab, TheoryOfTUIOutputSections, and
-// TheoryOfTUIDynamicPlanTab.
+// are no-ops. Called with t.mu held. See TheoryOfTreeTab and
+// TheoryOfTUIOutputSections.
 func (t *TUI) treeAtClick(x, y int) {
-	idx := t.treeTab.paneIdx
+	idx := t.tabIndex(tabTree)
 	if idx < 0 || idx >= len(t.tabs.Expanded) || !t.tabs.Expanded[idx] {
 		return
 	}
@@ -1578,8 +1584,7 @@ func (t *TUI) treeAtClick(x, y int) {
 	}
 	// The pane's view offset comes from its scroll state; a TUI built
 	// without layout state reads offset 0, so the press still maps onto
-	// the rows the last display recorded. See
-	// TheoryOfTUIDynamicPlanTab.
+	// the rows the last display recorded. See TheoryOfTUI.
 	offset := 0
 	if sc := t.paneScrollLocked(idx); sc != nil {
 		offset = sc.Offset
@@ -1694,7 +1699,7 @@ func (t *TUI) treeTitleStatus() string {
 	if t.treeView == nil {
 		return ""
 	}
-	offset := t.scrolls[t.treeTab.paneIdx].Offset
+	offset := t.scrolls[t.tabIndex(tabTree)].Offset
 	for _, r := range t.treeTab.rows {
 		if offset >= r.startRow && offset < r.endRow {
 			n, ok := t.treeView.Node(r.name)

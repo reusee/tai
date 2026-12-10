@@ -27,9 +27,8 @@ func newTUIForTest() *TUI {
 	tabs.MaxSizes = []int{0, 0, logsMaxBoxHeight}
 	// The Tree tab sits at index 0 and starts expanded and focused,
 	// matching the production default; the Output tab and the Logs tab
-	// stay collapsed until their first content expands them, and the Plan
-	// tab joins after the Tree tab while a loop carries a plan. See
-	// TheoryOfTUI and TheoryOfTUIDynamicPlanTab.
+	// stay collapsed until their first content expands them. See
+	// TheoryOfTUI.
 	tabs.FocusTab(0)
 	return &TUI{
 		output: taiui.NewLineBuffer(0),
@@ -785,10 +784,13 @@ func TestTuiStateSummaryTabTitle(t *testing.T) {
 func TestTabTitleStatus(t *testing.T) {
 	tui := newTUIForTest()
 	tui.width, tui.height = 80, 24
-	tui.setTree(planFixtureTree(t))
+	tr, err := tree.New().Write("root", "loop-1", tree.TypeLoop, tree.AuthorProgram, "goal loop 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui.setTree(tr)
 
 	tui.mu.Lock()
-	planStatus := tui.planStatus()
 	tui.finished = true
 	outStatus := tui.tabStatus(tabOutput)
 	logStatus := tui.tabStatus(tabLogs)
@@ -796,9 +798,6 @@ func TestTabTitleStatus(t *testing.T) {
 		tui.tabs.Expanded[i] = true
 	}
 	tui.mu.Unlock()
-	if planStatus != "done 2 / pending 2" {
-		t.Fatalf("expected the plan status, got %q", planStatus)
-	}
 	if outStatus != "state done" {
 		t.Fatalf("expected the output status, got %q", outStatus)
 	}
@@ -813,13 +812,16 @@ func TestTabTitleStatus(t *testing.T) {
 	tui.screen = taiui.NewTerminalScreen(&sb, 80, 24)
 	tui.render()
 	rendered := sb.String()
-	if !strings.Contains(rendered, "done 2") {
-		t.Fatalf("expected the plan status on the title row, got:\n%s", rendered)
+	if !strings.Contains(rendered, "view all") {
+		t.Fatalf("expected the tree projection status on the title row, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Plan") {
-		t.Fatalf("expected the Plan tab's fixed name beside the status, got:\n%s", rendered)
+	if !strings.Contains(rendered, "loop 1") {
+		t.Fatalf("expected the viewed loop segment beside the projection, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "Plan (") {
+	if !strings.Contains(rendered, "Tree") {
+		t.Fatalf("expected the Tree tab's fixed name beside the status, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "Tree (") {
 		t.Fatalf("the title's center must carry only the fixed name, got:\n%s", rendered)
 	}
 }

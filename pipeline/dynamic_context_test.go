@@ -182,6 +182,31 @@ func TestSystemPromptNoTheoryConstantReferences(t *testing.T) {
 	}
 }
 
+// TestSessionTreePromptOmitsRemovedPlanKinds verifies the deleted plan
+// mechanism left no trace in the prompts the model reads: the session tree
+// prompt and its theory text teach the response kind's parent parameter
+// alone, and the goal prompt names no plan kind either. Both the removed
+// block kinds and the bare word are checked, so prose that reintroduces
+// the plan concept fails the test as well as a kind name.
+// See TheoryOfSessionTree and TheoryOfCodesComponents.
+func TestSessionTreePromptOmitsRemovedPlanKinds(t *testing.T) {
+	prompts := map[string]string{
+		"session tree prompt": SessionTreeSystemPrompt,
+		"session tree theory": TheoryOfSessionTree,
+		"goal prompt":         GoalSystemPrompt,
+	}
+	for name, prompt := range prompts {
+		for _, kind := range []string{"new-plan", "plan-op", "plan-entry"} {
+			if strings.Contains(prompt, kind) {
+				t.Fatalf("the %s still teaches the removed block kind %q", name, kind)
+			}
+		}
+		if strings.Contains(strings.ToLower(prompt), "plan") {
+			t.Fatalf("the %s still mentions the removed plan mechanism", name)
+		}
+	}
+}
+
 // TestSystemPromptBlocksOmitParentHeader verifies that the session tree
 // prompt directs the model to omit the parent parameter on the kinds
 // that do not read it. A block node always hangs under the model node

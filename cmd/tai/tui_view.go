@@ -87,7 +87,7 @@ func wrappedDisplay(t *TUI, idx int, box taiui.Box) []taiui.Line {
 	if !ok {
 		return nil
 	}
-	// A searching tree pane reads the inset box so its display wraps
+	// A searching Tree pane reads the inset box so its display wraps
 	// at the shifted panel's width and the scroll math uses the same
 	// geometry the hit tests read. See TheoryOfTreeSearch.
 	box = t.tabRenderBox(idx, box)
@@ -98,10 +98,6 @@ func wrappedDisplay(t *TUI, idx int, box taiui.Box) []taiui.Line {
 	switch kind {
 	case tabTree:
 		return t.treeDisplay(treeContentWidth(box.Width()), base)
-	case tabPlan:
-		// The Plan tab renders the current loop's plan subtree with the
-		// Tree tab's own rendering. See TheoryOfTUIDynamicPlanTab.
-		return t.paneTreeDisplay(tabPlan, treeContentWidth(box.Width()), base)
 	case tabOutput:
 		// The control column reserves two cells at the panel's left
 		// edge, and the scrollbar column one at the right. See
@@ -124,8 +120,6 @@ func (t *TUI) tabStatus(kind tuiTab) string {
 	switch kind {
 	case tabTree:
 		return t.treeStatus()
-	case tabPlan:
-		return t.planStatus()
 	case tabOutput:
 		return outputStatus(t.finished, t.generating, t.handoff, t.blockProcessing, t.blockProcessingElapsedLocked())
 	}
@@ -166,14 +160,14 @@ func (t *TUI) helpLines() []string {
 }
 
 var tuiHelpLines = []string{
-	"1 / 2 / 3 / 4\tselect tab; press focused tab again to collapse",
+	"1 / 2 / 3\tselect tab; press focused tab again to collapse",
 	"tab\tcycle focus among expanded tabs",
 	"s\ttoggle vertical / horizontal split",
 	"up / down\tscroll focused pane",
 	"page up / down\tscroll focused pane by page",
 	"home / end\tjump to start / end of focused pane",
 	"[ / ]\tjump to previous / next section start or end",
-	"c\tfold every section (Output tab) or node (Tree and Plan tabs) of the focused tab; press again to restore; double-click a collapsed row to expand it",
+	"c\tfold every section (Output tab) or node (Tree tab) of the focused tab; press again to restore; double-click a collapsed row to expand it",
 	"v\tcycle the Tree tab's projection (all / summary / model / stream)",
 	"enter\tsend the input line when focused; toggle the latest tree node's expansion otherwise",
 	"click\tselect / toggle tab under cursor; click the input row to focus input",
@@ -182,7 +176,7 @@ var tuiHelpLines = []string{
 	"tree timer\tclick the right-aligned timer on a tree row to show the node's creation time; click it again to return to the elapsed form",
 	"tree column\tclick ▸ / ▾ on an expandable node's first row (or its first visible row when scrolled) to collapse / expand it",
 	"subtree column\tclick ▸ / ▾ at a node's left (or its first visible row when scrolled) to hide / show its whole subtree",
-	"title toolbar\tclick the icon at an expanded tab title's right edge to show its buttons — Tree Switch Collapse, Plan Collapse, Output Up Down Collapse, Logs Split Mouse Help Quit; an action press runs the action and keeps the toolbar open, so press the icon again or anywhere else to hide it",
+	"title toolbar\tclick the icon at an expanded tab title's right edge to show its buttons — Tree Switch Collapse, Output Up Down Collapse, Logs Split Mouse Help Quit; an action press runs the action and keeps the toolbar open, so press the icon again or anywhere else to hide it",
 	"wheel / drag\tscroll pane under cursor",
 	"m\ttoggle mouse reporting (off: select & copy in the terminal)",
 	"q / Ctrl-C\tquit (press again to confirm)",
@@ -203,8 +197,7 @@ func buildRoot(t *TUI, width, height int, displays [][]taiui.Line) taiui.Element
 		// A caller may pass a displays slice shorter than the layout —
 		// or nil, when it renders only the panels' skeleton — so a
 		// missing display renders nothing instead of panicking; the
-		// scroll state is read the same way. See
-		// TheoryOfTUIDynamicPlanTab.
+		// scroll state is read the same way. See TheoryOfTUI.
 		var display []taiui.Line
 		if i < len(displays) {
 			display = displays[i]
@@ -217,7 +210,7 @@ func buildRoot(t *TUI, width, height int, displays [][]taiui.Line) taiui.Element
 		// every mutable state of the tab renders at the row's left side
 		// as key value segments. See TheoryOfTabTitleStatus.
 		title := tabTitleOf(kind)
-		// A searching tree pane's panel sits in the inset box below its
+		// A searching Tree pane's panel sits in the inset box below its
 		// search row, so the panel, its title buttons, the fold
 		// controls, and the title status all read one geometry. See
 		// TheoryOfTreeSearch.
@@ -270,25 +263,20 @@ func buildRoot(t *TUI, width, height int, displays [][]taiui.Line) taiui.Element
 					elements = append(elements, el)
 				}
 			}
-			// A searching tree pane's search row occupies the row its
+			// A searching Tree pane's search row occupies the row its
 			// inset panel freed: keyword editing on the left, then the
 			// match indicator and the navigation buttons on the right.
 			// See TheoryOfTreeSearch.
-			if kind == tabTree || kind == tabPlan {
-				if searchEl := t.treeSearchElement(kind, boxes[i]); searchEl != nil {
+			if kind == tabTree {
+				if searchEl := t.treeSearchElement(boxes[i]); searchEl != nil {
 					elements = append(elements, searchEl)
 				}
 			}
 			// The node under the pointer's fold column renders its fold
 			// glyph reversed, the affordance that marks the press
-			// target. It applies to every tree-shaped pane. See
-			// TheoryOfTreeTab and TheoryOfTUIDynamicPlanTab.
-			if kind == tabTree || kind == tabPlan {
-				var foldEl taiui.Element
-				t.withPane(kind, func() {
-					foldEl = t.treeFoldHoverElement(box, display)
-				})
-				if foldEl != nil {
+			// target. See TheoryOfTreeTab.
+			if kind == tabTree {
+				if foldEl := t.treeFoldHoverElement(box, display); foldEl != nil {
 					elements = append(elements, foldEl)
 				}
 			}

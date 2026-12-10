@@ -59,7 +59,7 @@ func TestSearchRecordNodes(t *testing.T) {
 	// The newer session matches through the node's name.
 	recorder.StartSession("newer")
 	tr = tree.New().WithOpSink(recorder.Sink())
-	if _, err := tr.Write("root", "widget-plan", tree.TypePlan, tree.AuthorModel, "plan body"); err != nil {
+	if _, err := tr.Write("root", "widget-plan", tree.TypeModel, tree.AuthorModel, "plan body"); err != nil {
 		t.Fatal(err)
 	}
 	recorder.EndSession(nil)

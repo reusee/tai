@@ -11,14 +11,14 @@ import (
 
 const TheoryOfTreeSearch = `
 Tree tab search theory (cmd/tai):
-- The "/" key opens a one-row search bar above the focused tree-shaped
-  pane (Tree or Plan); Esc closes it. The bar is pane state: each pane
-  keeps its own keyword and match cursor. Keyword edits reuse
+- The "/" key opens a one-row search bar above the Tree pane; Esc
+  closes it. The bar is pane state: the pane keeps its own keyword and
+  match cursor. Keyword edits reuse
   taiui.InputBar; this command owns the open/close policy and navigation.
   The raw key reaches the search before mapTUIKey, so plain characters —
   "q", "s", "1" — edit the keyword instead of running the TUI's
-  navigation actions, and the terminal cursor follows the focused pane's
-  search bar exactly as it follows the chat input bar.
+  navigation actions, and the terminal cursor follows the search bar
+  exactly as it follows the chat input bar.
 - A keyword matches a node when it is a substring of its content or any
   metadata value: Name, Type, or Author. While searching, the displayed
   tree is the match set plus every ancestor (tree.Extract), so a matched
@@ -123,8 +123,8 @@ func appendNodeMatches(ms []treeMatch, n *tree.Node, keyword string) []treeMatch
 
 // refreshTreeSearchLocked recomputes the filtered tree and matches for
 // the active pane, and returns the nodes the search auto-expanded to
-// their earlier state once the keyword stops matching them. Callers
-// run inside withPane and hold t.mu. See TheoryOfTreeSearch.
+// their earlier state once the keyword stops matching them. The caller
+// holds t.mu. See TheoryOfTreeSearch.
 func (t *TUI) refreshTreeSearchLocked() {
 	st := &t.treeTab
 	st.searchTree = nil
@@ -145,7 +145,7 @@ func (t *TUI) refreshTreeSearchLocked() {
 }
 
 // collectTreeSearchLocked builds the filtered tree and the match list
-// of the current keyword. Callers run inside withPane and hold t.mu.
+// of the current keyword. The caller holds t.mu.
 // See TheoryOfTreeSearch.
 func (t *TUI) collectTreeSearchLocked(keyword string) {
 	st := &t.treeTab
@@ -234,86 +234,65 @@ func (t *TUI) closeTreeSearchLocked() {
 	t.restoreSearchExpansionsLocked(nil)
 }
 
-func (t *TUI) paneSearching(kind tuiTab) bool {
-	searching := false
-	t.withPane(kind, func() { searching = t.treeTab.searching })
-	return searching
+// treeFocused reports whether the expanded, focused tab is the Tree tab.
+// The caller holds t.mu. See TheoryOfTreeSearch.
+func (t *TUI) treeFocused() bool {
+	if t.tabs.Focus < 0 || t.tabs.Focus >= len(t.tabs.Expanded) || !t.tabs.Expanded[t.tabs.Focus] {
+		return false
+	}
+	kind, ok := t.tabKindAt(t.tabs.Focus)
+	return ok && kind == tabTree
 }
 
-// treeSearchPressLocked routes a left press on a searching tree pane's
+// treeSearchPressLocked routes a left press on the searching Tree pane's
 // search row: a press on one of the row's buttons runs the button's
 // action, and any other cell on the row is inert. Both consume the
 // press, so it never reaches the tab machine; a press anywhere else
 // reports false. The caller holds t.mu. See TheoryOfTreeSearch.
 func (t *TUI) treeSearchPressLocked(x, y int) bool {
-	for _, kind := range t.tabKinds() {
-		if kind != tabTree && kind != tabPlan {
-			continue
-		}
-		action, hit := t.treeSearchHit(kind, x, y)
-		if !hit {
-			continue
-		}
-		if action != "" {
-			t.applyTreeSearchAction(kind, action)
-		}
-		return true
+	action, hit := t.treeSearchHit(x, y)
+	if !hit {
+		return false
 	}
-	return false
-}
-
-// focusedTreeKind returns the focused expanded tree-shaped pane.
-func (t *TUI) focusedTreeKind() (tuiTab, bool) {
-	kind, ok := t.tabKindAt(t.tabs.Focus)
-	if !ok || (kind != tabTree && kind != tabPlan) {
-		return 0, false
+	if action != "" {
+		t.applyTreeSearchAction(action)
 	}
-	if t.tabs.Focus < 0 || !t.tabs.Expanded[t.tabs.Focus] {
-		return 0, false
-	}
-	return kind, true
+	return true
 }
 
 // handleTreeSearchKey routes "/" and search editing to the focused
-// tree pane. It reports whether the key was consumed.
+// Tree pane. It reports whether the key was consumed.
 func (t *TUI) handleTreeSearchKey(key string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	kind, ok := t.focusedTreeKind()
-	if !ok {
+	if !t.treeFocused() {
 		return false
 	}
-	consumed := false
-	t.withPane(kind, func() {
-		st := &t.treeTab
-		if st.searching {
-			switch key {
-			case "esc":
-				t.closeTreeSearchLocked()
-				consumed = true
-				return
-			case "enter", "down":
-				t.moveTreeSearchLocked(1)
-				consumed = true
-				return
-			case "up":
-				t.moveTreeSearchLocked(-1)
-				consumed = true
-				return
-			}
-			if st.searchBar.HandleKey(key) {
-				t.refreshTreeSearchLocked()
-				t.firstTreeSearchLocked()
-				consumed = true
-			}
-			return
+	st := &t.treeTab
+	if st.searching {
+		switch key {
+		case "esc":
+			t.closeTreeSearchLocked()
+			return true
+		case "enter", "down":
+			t.moveTreeSearchLocked(1)
+			return true
+		case "up":
+			t.moveTreeSearchLocked(-1)
+			return true
 		}
-		if key == "/" {
-			t.openTreeSearchLocked()
-			consumed = true
+		if st.searchBar.HandleKey(key) {
+			t.refreshTreeSearchLocked()
+			t.firstTreeSearchLocked()
+			return true
 		}
-	})
-	return consumed
+		return false
+	}
+	if key == "/" {
+		t.openTreeSearchLocked()
+		return true
+	}
+	return false
 }
 
 func (t *TUI) moveTreeSearchLocked(delta int) {
@@ -347,21 +326,19 @@ func (t *TUI) lastTreeSearchLocked() {
 	t.jumpTreeSearchLocked()
 }
 
-func (t *TUI) applyTreeSearchAction(kind tuiTab, action string) {
-	t.withPane(kind, func() {
-		switch action {
-		case treeSearchActionCancel:
-			t.closeTreeSearchLocked()
-		case treeSearchActionPrev:
-			t.moveTreeSearchLocked(-1)
-		case treeSearchActionNext:
-			t.moveTreeSearchLocked(1)
-		case treeSearchActionFirst:
-			t.firstTreeSearchLocked()
-		case treeSearchActionLast:
-			t.lastTreeSearchLocked()
-		}
-	})
+func (t *TUI) applyTreeSearchAction(action string) {
+	switch action {
+	case treeSearchActionCancel:
+		t.closeTreeSearchLocked()
+	case treeSearchActionPrev:
+		t.moveTreeSearchLocked(-1)
+	case treeSearchActionNext:
+		t.moveTreeSearchLocked(1)
+	case treeSearchActionFirst:
+		t.firstTreeSearchLocked()
+	case treeSearchActionLast:
+		t.lastTreeSearchLocked()
+	}
 }
 
 func (t *TUI) searchNodeLocked(name string) (*tree.Node, bool) {
@@ -394,7 +371,7 @@ func (t *TUI) jumpTreeSearchLocked() {
 		}
 		st.expanded[m.name] = true
 	}
-	idx := st.paneIdx
+	idx := t.tabIndex(tabTree)
 	if idx < 0 || idx >= len(t.tabs.Expanded) || !t.tabs.Expanded[idx] || t.treeView == nil {
 		return
 	}

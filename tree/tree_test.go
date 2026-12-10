@@ -86,9 +86,9 @@ func TestPathCopyingSharesUntouchedNodes(t *testing.T) {
 
 func TestPathCopyingDeepPath(t *testing.T) {
 	tr, err := New().WriteAll(
-		WriteOp{Parent: "root", Name: "a", Type: TypePlan, Author: AuthorModel, Content: "a"},
-		WriteOp{Parent: "a", Name: "b", Type: TypePlan, Author: AuthorModel, Content: "b"},
-		WriteOp{Parent: "b", Name: "c", Type: TypePlan, Author: AuthorModel, Content: "c"},
+		WriteOp{Parent: "root", Name: "a", Type: TypeGoal, Author: AuthorModel, Content: "a"},
+		WriteOp{Parent: "a", Name: "b", Type: TypeGoal, Author: AuthorModel, Content: "b"},
+		WriteOp{Parent: "b", Name: "c", Type: TypeGoal, Author: AuthorModel, Content: "c"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -255,28 +255,28 @@ func TestWriteOpInsertTime(t *testing.T) {
 }
 
 func TestAbort(t *testing.T) {
-	tr, err := New().Write("root", "plan-1", TypePlan, AuthorModel, "do x")
+	tr, err := New().Write("root", "draft-1", TypeGoal, AuthorModel, "do x")
 	if err != nil {
 		t.Fatal(err)
 	}
-	aborted, err := tr.Abort("plan-1", AuthorModel, "wrong direction")
+	aborted, err := tr.Abort("draft-1", AuthorModel, "wrong direction")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, _ := aborted.Node("plan-1")
+	n, _ := aborted.Node("draft-1")
 	if !n.IsAborted() {
-		t.Fatal("plan should be aborted")
+		t.Fatal("the node should be aborted")
 	}
 	children := n.Children()
 	if len(children) != 1 {
 		t.Fatalf("abort writes one child, got %d", len(children))
 	}
 	c := children[0]
-	if c.Type != TypeAbort || c.Author != AuthorModel || c.Content != "wrong direction" || c.Parent != "plan-1" {
+	if c.Type != TypeAbort || c.Author != AuthorModel || c.Content != "wrong direction" || c.Parent != "draft-1" {
 		t.Fatalf("unexpected abort child: %+v", c)
 	}
 	// The original tree stays unmodified.
-	old, _ := tr.Node("plan-1")
+	old, _ := tr.Node("draft-1")
 	if old.IsAborted() {
 		t.Fatal("original tree must be unchanged")
 	}
@@ -407,7 +407,6 @@ func TestStructuredTypes(t *testing.T) {
 		{TypeLoop, "structure", "loop"},
 		{TypeAttempt, "structure", "attempt"},
 		{TypeGoal, "structure", "goal"},
-		{TypePlan, "structure", "plan"},
 		{TypeSystem, "message", "system"},
 		{TypeUser, "message", "user"},
 		{TypeModel, "message", "model"},
@@ -474,7 +473,7 @@ func TestStructuredTypes(t *testing.T) {
 	// carry distinct glyphs.
 	glyphOfPrefix := make(map[string]string)
 	for _, typ := range []Type{
-		TypeRoot, TypeLoop, TypeAttempt, TypeGoal, TypePlan,
+		TypeRoot, TypeLoop, TypeAttempt, TypeGoal,
 		TypeSystem, TypeUser, TypeModel, TypeFinish, TypeThoughts, TypeDone, TypeAbort,
 		TypeUsage, TypeTruncated, TypeRetry, TypeHandoffStart, TypeHandoff,
 		TypeSynthesizedSummary, TypeThoughtSummary, TypeContinue, TypeIdle, TypeRunError,
@@ -482,8 +481,8 @@ func TestStructuredTypes(t *testing.T) {
 		TypeBlockResult, TypeSummary, TypeError,
 		TypeDecisionTask, TypeDecisionInput, TypeDecisionOutput, TypeDecisionVerdict,
 		BlockType("change"), BlockType("shell"), BlockType("go-test"), BlockType("go-src"),
-		BlockType("ingest"), BlockType("new-plan"), BlockType("response"), BlockType("memory"),
-		BlockType("plan-op"), BlockType("done"), BlockType("continue"), BlockType("deleted"),
+		BlockType("ingest"), BlockType("response"), BlockType("memory"),
+		BlockType("done"), BlockType("continue"), BlockType("deleted"),
 	} {
 		prefix := typ.Prefix()
 		glyph := typ.Emoji()
@@ -513,7 +512,6 @@ func TestStructuredTypes(t *testing.T) {
 		WriteOp{Parent: "root", Name: "f", Type: TypeSummary, Author: AuthorModel, Content: "s"},
 		WriteOp{Parent: "root", Name: "g", Type: TypeAttempt, Author: AuthorProgram, Content: "a"},
 		WriteOp{Parent: "root", Name: "h", Type: TypeGoal, Author: AuthorProgram, Content: "v"},
-		WriteOp{Parent: "root", Name: "i", Type: TypePlan, Author: AuthorModel, Content: "p"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -530,8 +528,8 @@ func TestStructuredTypes(t *testing.T) {
 	if got := ofPrefix("block"); got != 2 {
 		t.Fatalf("block-family nodes = %d, want 2", got)
 	}
-	if got := ofPrefix("structure"); got != 4 {
-		t.Fatalf("structure-family nodes = %d, want 4 (root, attempt, goal, plan)", got)
+	if got := ofPrefix("structure"); got != 3 {
+		t.Fatalf("structure-family nodes = %d, want 3 (root, attempt, goal)", got)
 	}
 	if got := ofPrefix("error"); got != 1 {
 		t.Fatalf("error-family nodes = %d, want 1", got)
@@ -655,23 +653,23 @@ func TestPreviewRunes(t *testing.T) {
 func TestModify(t *testing.T) {
 	insertTime := time.Date(2024, 2, 3, 4, 5, 6, 0, time.UTC)
 	tr, err := New().WriteAll(
-		WriteOp{Parent: "root", Name: "plan-1", Type: TypePlan, Author: AuthorModel, Content: "do x", InsertTime: insertTime},
-		WriteOp{Parent: "plan-1", Name: "step", Type: TypePlan, Author: AuthorModel, Content: "step"},
+		WriteOp{Parent: "root", Name: "goal-1", Type: TypeGoal, Author: AuthorModel, Content: "do x", InsertTime: insertTime},
+		WriteOp{Parent: "goal-1", Name: "step", Type: TypeGoal, Author: AuthorModel, Content: "step"},
 		WriteOp{Parent: "root", Name: "other", Type: TypeUser, Author: AuthorUser, Content: "other"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	modified, err := tr.Modify("plan-1", "do y")
+	modified, err := tr.Modify("goal-1", "do y")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := mustNode(t, modified, "plan-1")
+	n := mustNode(t, modified, "goal-1")
 	if n.Content != "do y" {
 		t.Fatalf("content = %q, want %q", n.Content, "do y")
 	}
-	if n.Parent != "root" || n.Type != TypePlan || n.Author != AuthorModel {
+	if n.Parent != "root" || n.Type != TypeGoal || n.Author != AuthorModel {
 		t.Fatalf("identity fields must be preserved: %+v", n)
 	}
 	if !n.InsertTime.Equal(insertTime) {
@@ -689,7 +687,7 @@ func TestModify(t *testing.T) {
 	if mustNode(t, modified, "other") != mustNode(t, tr, "other") {
 		t.Fatal("an off-path node must be shared by pointer")
 	}
-	if mustNode(t, tr, "plan-1").Content != "do x" {
+	if mustNode(t, tr, "goal-1").Content != "do x" {
 		t.Fatal("the original tree must be unchanged")
 	}
 

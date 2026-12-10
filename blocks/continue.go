@@ -17,9 +17,9 @@ pipeline.TheoryOfLoops.
 
 The mechanism is orthogonal to the conventions layered on top of it: the body
 is opaque to the mechanism, carrying no meaning beyond being fed back as user
-input. Task lists, planning rounds, and decomposition strategies are
-extensions that use continue blocks as transport; they define what the body
-contains, not the mechanism.
+input. Task lists and decomposition strategies are extensions that use
+continue blocks as transport; they define what the body contains, not the
+mechanism.
 `
 
 const ContinueBlockSystemPrompt = `
@@ -27,7 +27,7 @@ Continue Block Kind:
 
 Use the "continue" kind to signal that the current generation round is over and another round should follow. The block body is fed back verbatim as the next user message, providing self-supplied input for the next round. Place it as the last block in the response, after all other blocks including the summary block.
 
-The continue block is a generic self-prompting mechanism with no prescribed content. Conventions layered on top of it (for example, the mandatory planning mandate, which carries the evolving task list in the body) define what the body should contain; the mechanism itself imposes none.
+The continue block is a generic self-prompting mechanism with no prescribed content: the body carries whatever the next round needs, and the mechanism itself imposes none.
 
 **Rules:**
 - The body is fed back verbatim as the next user message and triggers a new generation round.

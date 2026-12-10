@@ -762,7 +762,7 @@ func TestOutputControlHoverRendersReversed(t *testing.T) {
 func TestTabTitleButtons(t *testing.T) {
 	tui := newTUIForTest()
 	// A collapsed toolbar — the default — shows the icon alone.
-	for _, kind := range []tuiTab{tabTree, tabPlan, tabOutput, tabLogs} {
+	for _, kind := range []tuiTab{tabTree, tabOutput, tabLogs} {
 		buttons := tui.titleToolbarButtons(kind)
 		if len(buttons) != 1 || buttons[0].Label != titleButtonToggle {
 			t.Fatalf("collapsed %v toolbar shows %+v, want the icon alone", kind, buttons)
@@ -773,9 +773,6 @@ func TestTabTitleButtons(t *testing.T) {
 	}
 	if got := tabTitleActions(tabTree); len(got) != 2 {
 		t.Fatalf("expected 2 Tree actions, got %+v", got)
-	}
-	if got := tabTitleActions(tabPlan); len(got) != 1 {
-		t.Fatalf("expected 1 Plan action, got %+v", got)
 	}
 	if got := tabTitleActions(tabOutput); len(got) != 3 {
 		t.Fatalf("expected 3 Output actions, got %+v", got)

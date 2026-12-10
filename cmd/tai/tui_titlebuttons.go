@@ -11,7 +11,7 @@ Tab toolbar theory (cmd/tai):
   toolbar: a collapsed toolbar — the default — shows a single unicode
   icon at the row's right end, and pressing it expands the toolbar to
   the tab's actions: the Tree tab the view cycling and the nodes
-  collapse-all, the Plan tab the nodes collapse-all, the Output tab the
+  collapse-all, the Output tab the
   section navigation and the sections collapse-all, and the Logs tab
   the session-level controls — the split toggle, the mouse-reporting
   toggle, the help overlay, and quit. The icon keeps the rightmost slot
@@ -69,12 +69,6 @@ func tabTitleActions(kind tuiTab) []taiui.ToolbarButton {
 	case tabTree:
 		return []taiui.ToolbarButton{
 			{Label: titleButtonCycle, Action: string(controlTreeViewCycle)},
-			{Label: titleButtonCollapse, Action: string(controlCollapseTree)},
-		}
-	case tabPlan:
-		// The Plan tab folds its nodes like the Tree tab. See
-		// TheoryOfTUIDynamicPlanTab.
-		return []taiui.ToolbarButton{
 			{Label: titleButtonCollapse, Action: string(controlCollapseTree)},
 		}
 	case tabOutput:

@@ -24,10 +24,9 @@ the ai command's AIComponents).
 
 The pipeline reuses components.CommonComponents for the shell and continue
 component kinds, prepending its codes-specific components (change, go-test,
-go-src, ingest, query-record, new-plan, response, self-prompt, and the
-plan-op component) and appending summary, read-only files (prompt-only),
-skeleton files (prompt-only), hidden packages (prompt-only, conditional),
-and extra system prompt (prompt-only).
+go-src, ingest, query-record, response, and self-prompt) and appending summary,
+read-only files (prompt-only), skeleton files (prompt-only), hidden packages
+(prompt-only, conditional), and extra system prompt (prompt-only).
 
 The unified block format prompt (blocks.BlockFormatSystemPrompt) is included
 as the first prompt-only component: every block-using component set must carry
@@ -37,10 +36,9 @@ restating the heredoc format. See blocks.TheoryOfBlockFormatGeneral.
 The session tree is taught by a prompt-only component placed right after
 the block-format one (SessionTreeSystemPrompt); the fixed model-node
 placement of every block node, the required parent and name parameters of
-new-plan and response blocks, and the program-validated naming are owned by
-TheoryOfSessionTree and are not repeated here. The new-plan and response
-components follow the ingest component; declaring their kinds registers
-them in KnownKinds.
+response blocks, and the program-validated naming are owned by
+TheoryOfSessionTree and are not repeated here. The response component
+follows the ingest component; declaring its kind registers it in KnownKinds.
 
 The change component's inclusion is a task decision: the component stays in
 the set unless the decision model explicitly answers the read-only criterion
@@ -103,11 +101,8 @@ the block is parsed during streaming, overlapping the remainder of the
 generation; after the response ends the component consumes the prefetched
 outcomes in block order. See components.TheoryOfReadOnlyPrefetch.
 
-The plan-op component is unconditional: the session tree carries a plan
-tree that the model operates through plan-op blocks; the whether-to-plan
-rule and the plan-driven round feedback live in TheoryOfPlan. The continue
-component stays in the common set: continue blocks remain the model's way
-of prompting the next round's user input.
+The continue component stays in the common set: continue blocks remain the
+model's way of prompting the next round's user input.
 
 The self-prompt pair follows the same split. The kind component
 (selfprompts.NewComponent) sits with the other kind prompts and applies one
@@ -329,11 +324,10 @@ func (Module) CodesComponents(
 
 	// Session tree teaching: every block node hangs under the model node
 	// that emitted it, so the header parent parameter only matters to the
-	// kinds that place a node — new-plan, response, and plan-op; every
-	// round's feedback closes with the tree outline, and node names are
-	// program-validated — a duplicate name or unknown parent discards the
-	// whole block batch and is fed back as a System note. See
-	// TheoryOfSessionTree.
+	// response kind; every round's feedback closes with the tree outline,
+	// and node names are program-validated — a duplicate name or unknown
+	// parent discards the whole block batch and is fed back as a System
+	// note. See TheoryOfSessionTree.
 	comps = append(comps, components.Component{
 		PromptSection: SessionTreeSystemPrompt,
 	})
@@ -432,11 +426,9 @@ func (Module) CodesComponents(
 	// components.TheoryOfReadOnlyPrefetch.
 	comps = append(comps, NewQueryRecordComponent(queryRecord))
 
-	// Named plan and response nodes: the model names the node via
-	// parent/name header parameters and the component writes it;
-	// declaring the kinds registers them in KnownKinds. See
-	// TheoryOfSessionTree.
-	comps = append(comps, NewPlanComponent())
+	// Named response nodes: the model names the node via parent/name
+	// header parameters and the component writes it; declaring the kind
+	// registers it in KnownKinds. See TheoryOfSessionTree.
 	comps = append(comps, ResponseComponent())
 
 	// Common components: shell and continue. Reused from
@@ -522,12 +514,6 @@ func (Module) CodesComponents(
 			PromptSection: section,
 		})
 	}
-
-	// Plan-op component: unconditional — the plan tree is available in
-	// every codes session and the model decides whether to plan. The
-	// loop feeds the next pending entry as every round's feedback while
-	// the plan carries entries. See NewPlanOpComponent and TheoryOfPlan.
-	comps = append(comps, NewPlanOpComponent())
 
 	// Extra system prompt from configuration: prompt-only Component.
 	// Each entry is added as a separate prompt-only Component so that

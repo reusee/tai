@@ -40,9 +40,7 @@ session tree pipeline.Run yields is rendered by the Tree tab
 isGeneratingLog and outputStatus.
 
 The TUI interface replaces stdout with a terminal UI whose permanent tabs
-are ordered Tree, Output, Logs, plus the dynamic Plan tab, which sits
-directly after the Tree tab while the current loop carries a plan (its
-lifecycle and rendering live in TheoryOfTUIDynamicPlanTab). Every tab
+are Tree, Output, and Logs. Every tab
 title's center carries only the tab's fixed name; the tab's mutable state
 renders at the title row's left side as key value segments (see
 TheoryOfTabTitleStatus). The Tree tab
@@ -104,8 +102,8 @@ no role color: each section states its content type with the half-width
 letter its control column draws in the column's leftmost cell below the
 fold glyph (see TheoryOfOutputControls), so type never competes with the
 text for attention. The keys
-1, 2, 3, and 4 select the tabs in layout order — Tree, Plan (while it is
-present), Output, Logs; the number-key collapse/expand and focus-handoff
+1, 2, and 3 select the tabs in layout order — Tree, Output, Logs; the
+number-key collapse/expand and focus-handoff
 semantics, first-content auto-expansion, the unseen dot on collapsed
 strips, and the weighted layout (the focused tab weighs 3, every other
 expanded tab 1) are the taiui tab state machine's (taiui.TheoryOfTabs)
@@ -147,7 +145,7 @@ Output tab's content is its per-section projection (see
 TheoryOfOutputControls).
 The Logs tab wraps through
 a taiui.WrapCache (taiui.TheoryOfWrapCache owns the mechanism);
-the Tree and Plan tabs cache each node's wrapped lines instead (see
+the Tree tab caches each node's wrapped lines instead (see
 TheoryOfTreeTab), so a frame re-wraps only
 nodes that are new or repositioned.
 When the display width or tab background changes, the cache is reset
@@ -156,42 +154,7 @@ buffers, tab machine, scroll offsets, the session tree, and session
 flags.
 `
 
-const TheoryOfTUIDynamicPlanTab = `
-Dynamic Plan tab theory (cmd/tai):
-- The tab layout is dynamic. The Tree, Output, and Logs tabs are always
-  present; the Plan tab is inserted directly after the Tree tab while the
-  current loop carries a plan and removed when the loop ends, so the layout
-  never carries a placeholder strip for a tab without content. taiui.Tabs.
-  Insert and Remove own the mechanics — every tab at or after the insertion
-  point shifts, and a removed focused tab hands the focus to the last-
-  focused expanded tab — so every index the TUI holds in layout order (the
-  scroll states, the displays, the tab boxes) shifts with the tab machine.
-- The loop's plan is the subtree of its plan root: the TypePlan node the
-  pipeline's plan-op component writes directly under the loop's session
-  parent — the tree's root for a fresh run, the loop-N node of a goal run.
-  The TUI resolves the node by the name tuiPlanRootName derives (the same
-  "<parent>-plan" convention pipeline.planRootNameOf writes) and by its
-  type, then renders its subtree with the Tree tab's own rendering: the
-  same type fragments, fold column, content previews, wrapped bodies,
-  colors, and elapsed timer, with its own pane state, so a fold in one pane
-  never moves the other.
-- The Plan tab opens when the plan root first appears in the session tree
-  and closes when the loop ends: a newer loop node means a new loop, whose
-  plan is its own, and the session's end closes the tab as well. No
-  plan carries across loops, so the tab never shows another loop's work.
-- The left status states the plan's progress as "done D / pending P": the
-  entries carrying a done mark over the entries still carrying work, counted
-  over the plan root's subtree and excluding the root itself — the
-  container, not an entry. A deleted entry leaves the plan, so it counts in
-  neither number; an aborted entry counts as neither for the same reason.
-  The counts read the same marks the pipeline's pending-entry search reads,
-  so the status and the plan-driven round feedback agree. The title's
-  center stays the fixed name "Plan". See TheoryOfTabTitleStatus.
-`
-
-// The tab kinds of the TUI's layout. Every kind but the Plan tab is always
-// present; the Plan tab is inserted after the Tree tab while the current
-// loop carries a plan. See TheoryOfTUIDynamicPlanTab.
+// The tab kinds of the TUI's layout, in layout order. See TheoryOfTUI.
 type tuiTab int
 
 // tabTitleOf returns a tab's fixed name: the only text the title row's
@@ -201,8 +164,6 @@ func tabTitleOf(kind tuiTab) string {
 	switch kind {
 	case tabTree:
 		return "Tree"
-	case tabPlan:
-		return "Plan"
 	case tabOutput:
 		return "Output"
 	default:
@@ -210,50 +171,30 @@ func tabTitleOf(kind tuiTab) string {
 	}
 }
 
-// tabCount returns the number of tabs in the layout. See
-// TheoryOfTUIDynamicPlanTab.
+// tabCount returns the number of tabs in the layout. See TheoryOfTUI.
 func (t *TUI) tabCount() int {
-	if t.hasPlanTab {
-		return 4
-	}
 	return 3
 }
 
-// tabKinds returns the tab kinds in layout order. See
-// TheoryOfTUIDynamicPlanTab.
+// tabKinds returns the tab kinds in layout order. See TheoryOfTUI.
 func (t *TUI) tabKinds() []tuiTab {
-	if t.hasPlanTab {
-		return []tuiTab{tabTree, tabPlan, tabOutput, tabLogs}
-	}
 	return []tuiTab{tabTree, tabOutput, tabLogs}
 }
 
-// tabIndex returns the layout index of a tab kind, or -1 when the tab is not
-// in the layout. The Plan tab sits directly after the Tree tab, so it shifts
-// every later tab right by one while it is present. See
-// TheoryOfTUIDynamicPlanTab.
+// tabIndex returns the layout index of a tab kind. See TheoryOfTUI.
 func (t *TUI) tabIndex(kind tuiTab) int {
-	plan := 0
-	if t.hasPlanTab {
-		plan = 1
-	}
 	switch kind {
 	case tabTree:
 		return 0
-	case tabPlan:
-		if !t.hasPlanTab {
-			return -1
-		}
-		return 1
 	case tabOutput:
-		return 1 + plan
+		return 1
 	default:
-		return 2 + plan
+		return 2
 	}
 }
 
 // tabKindAt returns the tab kind at a layout index; an index outside the
-// layout reports false. See TheoryOfTUIDynamicPlanTab.
+// layout reports false. See TheoryOfTUI.
 func (t *TUI) tabKindAt(idx int) (tuiTab, bool) {
 	for _, kind := range t.tabKinds() {
 		if t.tabIndex(kind) == idx {
@@ -264,7 +205,7 @@ func (t *TUI) tabKindAt(idx int) (tuiTab, bool) {
 }
 
 // focusedKind returns the kind of the focused tab, tabOutput when no tab is
-// focused. See TheoryOfTUIDynamicPlanTab.
+// focused. See TheoryOfTUI.
 func (t *TUI) focusedKind() tuiTab {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -275,37 +216,9 @@ func (t *TUI) focusedKind() tuiTab {
 	return kind
 }
 
-func (t *TUI) openPlanTabLocked() {
-	if t.hasPlanTab {
-		return
-	}
-	t.hasPlanTab = true
-	t.tabs.Insert(1)
-	// The scroll states stay in layout order: the inserted tab takes
-	// the second entry and every later pane shifts right with the
-	// layout. The pane's own layout index drives the shared tree
-	// rendering and press paths while the pane is active. See
-	// TheoryOfTUIDynamicPlanTab.
-	t.scrolls = slices.Insert(t.scrolls, 1, taiui.ScrollState{Offset: 1 << 30, Follow: true})
-	t.plan.paneIdx = 1
-	t.tabs.AutoExpand(1)
-}
-
-func (t *TUI) closePlanTabLocked() {
-	if !t.hasPlanTab {
-		return
-	}
-	t.hasPlanTab = false
-	t.tabs.Remove(1)
-	t.scrolls = slices.Delete(t.scrolls, 1, 2)
-	t.plan = treeTabState{}
-	t.planView = nil
-	t.planRoot = ""
-}
-
 const (
 	tabTree tuiTab = iota
-	tabPlan
+
 	tabOutput
 	tabLogs
 )
@@ -713,7 +626,7 @@ func (t *TUI) writeColored(color taiui.Color, p []byte) {
 	// The Output tab is addressed by its kind; the scroll-state update
 	// is a best-effort follow flag, so a TUI built without its layout
 	// state (direct struct construction in tests) still records the
-	// content. See TheoryOfTUIDynamicPlanTab.
+	// content. See TheoryOfTUI.
 	idx := t.tabIndex(tabOutput)
 	if t.tabs.AutoExpand(idx) && idx >= 0 && idx < len(t.scrolls) {
 		t.scrolls[idx].Follow = true
@@ -730,7 +643,7 @@ func (t *TUI) writeLogs(p []byte) {
 	// The Logs tab is addressed by its kind; the scroll-state update is
 	// a best-effort follow flag, so a TUI built without its layout
 	// state (direct struct construction in tests) still records the
-	// log line. See TheoryOfTUIDynamicPlanTab.
+	// log line. See TheoryOfTUI.
 	idx := t.tabIndex(tabLogs)
 	if t.tabs.AutoExpand(idx) && idx >= 0 && idx < len(t.scrolls) {
 		t.scrolls[idx].Follow = true
@@ -832,9 +745,8 @@ type TUI struct {
 	output *taiui.LineBuffer
 	logs   *taiui.StringBuffer
 	tabs   *taiui.Tabs
-	// scrolls holds one scroll state per tab, in layout order: the
-	// Plan tab inserts its own entry between the Tree and Output
-	// entries while it is present. See TheoryOfTUIDynamicPlanTab.
+	// scrolls holds one scroll state per tab, in layout order. See
+	// TheoryOfTUI.
 	scrolls []taiui.ScrollState
 
 	// treeView is the latest session tree pipeline.Run yielded: the
@@ -847,19 +759,6 @@ type TUI struct {
 	// the row ranges of the last display. Guarded by mu. See
 	// TheoryOfTreeTab.
 	treeTab treeTabState
-
-	// The Plan tab's state, guarded by mu. hasPlanTab reports whether
-	// the tab is in the layout; currentLoop names the loop the plan
-	// belongs to (empty for a fresh run, whose plan hangs under the
-	// tree's root); planRoot names the plan root node; planView is the
-	// projection the tab renders; and plan is the tab's own pane state,
-	// so a fold in one tree-shaped pane never moves the other. See
-	// TheoryOfTUIDynamicPlanTab.
-	hasPlanTab  bool
-	currentLoop string
-	planRoot    string
-	planView    *tree.Tree
-	plan        treeTabState
 
 	// startTime anchors the Tree tab's elapsed-time timer: every node's
 	// first display line right-aligns the duration from startTime to
@@ -1022,8 +921,7 @@ type TUI struct {
 	// pane's text rows, for double-click detection: a second press at
 	// the same cell within treeDoubleClickWindow toggles the node under
 	// it, and the first press records itself only. The zero time clears
-	// the record. Guarded by mu. See TheoryOfTreeTab and
-	// TheoryOfTUIDynamicPlanTab.
+	// the record. Guarded by mu. See TheoryOfTreeTab.
 	lastTreePress  time.Time
 	lastTreePressX int
 	lastTreePressY int
@@ -1077,9 +975,7 @@ func newTUI() (*TUI, error) {
 	// The Tree tab starts expanded and focused: the session's structure
 	// is the pane the user watches, so it is open from the first frame.
 	// The tab machine lays out tabs in index order, so the Tree tab is
-	// first and the other tabs follow in layout order; the Plan tab joins
-	// directly after the Tree tab while the current loop carries a plan.
-	// See TheoryOfTUI and TheoryOfTUIDynamicPlanTab.
+	// first and the other tabs follow in layout order. See TheoryOfTUI.
 	tabs.FocusTab(0)
 	// No screen row is reserved: every action is reachable through the
 	// tab toolbars, so the panels keep the full height. See
@@ -1098,9 +994,7 @@ func newTUI() (*TUI, error) {
 		// automatically the first time content for them arrives, and
 		// the Output tab follows the tail once it does. The scroll
 		// offsets start at the tail sentinel so the first render sticks
-		// to the latest content, and they stay in layout order: the Plan
-		// tab inserts its own entry when it appears. See TheoryOfTUI and
-		// TheoryOfTUIDynamicPlanTab.
+		// to the latest content. See TheoryOfTUI.
 		scrolls: []taiui.ScrollState{
 			{Offset: 1 << 30, Follow: true},
 			{Offset: 1 << 30, Follow: true},
@@ -1408,9 +1302,8 @@ func (t *TUI) HandoffEnd() {
 	t.handoff = false
 }
 
-// genEnd ends the session's generating state: the request hint clears, the
-// run is over, and the current loop's Plan tab is destroyed with it. See
-// TheoryOfTUI and TheoryOfTUIDynamicPlanTab.
+// genEnd ends the session's generating state: the request hint clears and
+// the run is over. See TheoryOfTUI.
 func (t *TUI) genEnd(err error) {
 	// The cancellation is the quit path's normal end, not a failure: the
 	// loop recorded the attempt's partial output and the display stays
@@ -1430,10 +1323,6 @@ func (t *TUI) genEnd(err error) {
 	t.handoff = false
 	t.blockProcessing = ""
 	t.blockProcessingStart = time.Time{}
-	// The last loop ends with the run, so its plan tab goes too. See
-	// TheoryOfTUIDynamicPlanTab.
-	t.closePlanTabLocked()
-	t.currentLoop = ""
 	t.mu.Unlock()
 	t.notify()
 }
@@ -1510,10 +1399,10 @@ func (t *TUI) handleKey(key string) bool {
 	if t.handleChatInputKey(key) {
 		return false
 	}
-	// While the focused tree pane searches, the raw key belongs to the
-	// search bar: "/" opens it, Esc closes it, Up/Down and Enter move
-	// the match cursor, and every editing key edits the keyword. The
-	// raw key is consulted before mapTUIKey, so the search bar receives
+	// While the Tree tab searches, the raw key belongs to the search
+	// bar: "/" opens it, Esc closes it, Up/Down and Enter move the
+	// match cursor, and every editing key edits the keyword. The raw
+	// key is consulted before mapTUIKey, so the search bar receives
 	// plain characters — "q", "s", "1" — instead of the TUI's
 	// navigation actions. See TheoryOfTreeSearch.
 	if t.handleTreeSearchKey(key) {
@@ -1546,11 +1435,6 @@ func (t *TUI) handleKey(key string) bool {
 		t.toggleTab(1)
 	case key == "3":
 		t.toggleTab(2)
-	case key == "4":
-		// The layout is dynamic: with the Plan tab present, the number
-		// keys address the tabs in layout order, so 4 selects the Logs
-		// tab. See TheoryOfTUIDynamicPlanTab.
-		t.toggleTab(3)
 	case key == "split":
 		t.toggleSplit()
 	case key == "mouse":
@@ -1562,9 +1446,9 @@ func (t *TUI) handleKey(key string) bool {
 	case key == "next-transition":
 		t.jumpToTransition(1)
 	case key == "collapse-all":
-		// The c key folds the focused tab's structure: a tree-shaped
-		// pane's nodes, or — every other focus — the Output tab's
-		// sections. See TheoryOfTreeTab and TheoryOfOutputControls.
+		// The c key folds the focused tab's structure: the Tree tab's
+		// nodes, or — every other focus — the Output tab's sections.
+		// See TheoryOfTreeTab and TheoryOfOutputControls.
 		t.collapseFocusedNodes()
 	case key == "up":
 		t.scroll(-1)
@@ -1673,16 +1557,15 @@ func (t *TUI) toggleMouse() {
 	t.notify()
 }
 
+// collapseFocusedNodes folds the focused tab's structure: the Tree tab's
+// nodes, or — every other focus — the Output tab's sections. See
+// TheoryOfTreeTab and TheoryOfOutputControls.
 func (t *TUI) collapseFocusedNodes() {
-	kind := t.focusedKind()
-	switch kind {
-	case tabTree, tabPlan:
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		t.collapseAllPaneNodesLocked(kind)
-	default:
-		t.collapseAllSections()
+	if t.focusedKind() == tabTree {
+		t.collapseAllTreeNodes()
+		return
 	}
+	t.collapseAllSections()
 }
 
 func (t *TUI) Run(gen func()) error {
@@ -1785,7 +1668,7 @@ func (t *TUI) handleMouseKey(key string) bool {
 		// while keeping its ordinary handling, so the toolbar never
 		// outlives the press that used it. See TheoryOfToolbars.
 		t.collapseToolbar()
-		// A press on a searching tree pane's search row is consumed by
+		// A press on the searching Tree pane's search row is consumed by
 		// the search: a press on a button runs the button's action, and
 		// any other cell on the row is inert. The press never reaches
 		// the tab machine. See TheoryOfTreeSearch.
@@ -1825,20 +1708,20 @@ func (t *TUI) handleMouseKey(key string) bool {
 			if t.expandCollapsedSectionAtClick(x, y) {
 				break
 			}
-			// A press on a tree-shaped pane — the Tree tab or the
-			// Plan tab — is dispatched to that pane: a press on its
-			// fold column toggles the node under the control, and
-			// the pane's click handler covers the attempt jump
-			// marker and the double-click toggle of a node's
-			// expansion, while a single press on the text is inert.
-			// See TheoryOfTreeTab and TheoryOfTUIDynamicPlanTab.
-			kind, isTreePane := t.treePaneAtLocked(x, y)
-			if isTreePane && t.toggleTreePaneControlLocked(kind, x, y) {
+			// A press on the Tree tab is dispatched to that pane: a
+			// press on its fold column or subtree control toggles the
+			// node under the control, and the pane's click handler
+			// covers the attempt jump marker and the double-click
+			// toggle of a node's expansion, while a single press on
+			// the text is inert. See TheoryOfTreeTab and
+			// TheoryOfTreeSubtreeFold.
+			inTree := t.treePaneHitLocked(x, y)
+			if inTree && t.toggleTreeControlAtClick(x, y) {
 				break
 			}
 			t.mouse.Press(t.tabs, t.scrolls, t.width, t.height, x, y)
-			if isTreePane {
-				t.treePaneClickLocked(kind, x, y)
+			if inTree {
+				t.treeAtClick(x, y)
 			}
 		}
 	case "release":
@@ -1981,9 +1864,8 @@ func (t *TUI) render() {
 	// update the authoritative scroll offsets against the FRESH display
 	// lengths, so the panels read post-update offsets. Collapsed (or
 	// degenerate) tabs are skipped: their scroll state stays frozen until
-	// they expand. The layout is dynamic — the Plan tab is present only
-	// while the current loop carries a plan — so the count comes from the
-	// tab machine. See TheoryOfTUI and TheoryOfTUIDynamicPlanTab.
+	// they expand. The layout holds the three fixed tabs. See
+	// TheoryOfTUI.
 	count := t.tabCount()
 	displays := make([][]taiui.Line, count)
 	boxes := t.tabs.Boxes(width, height)
@@ -1999,7 +1881,7 @@ func (t *TUI) render() {
 		}
 		// tuiPaneHeight reserves every panel's one-row label strip plus
 		// the interactive Output tab's input bar row, matching the boxes
-		// buildRoot renders. A searching tree pane's panel is inset below
+		// buildRoot renders. A searching Tree pane's panel is inset below
 		// its search row, so the pane height comes from the same inset
 		// box the panel renders in. See TheoryOfTUIChatInput and
 		// TheoryOfTreeSearch.
@@ -2007,30 +1889,20 @@ func (t *TUI) render() {
 		t.scrolls[idx].Update(len(displays[idx]), t.tuiPaneHeight(idx, box))
 	}
 
-	// The tree-shaped panes' fold controls follow the content: a node
-	// whose header row scrolled above the viewport carries its fold glyph
-	// on its first visible display row, so an expanded node stays
+	// The Tree pane's fold controls follow the content: a node whose
+	// header row scrolled above the viewport carries its fold glyph on
+	// its first visible display row, so an expanded node stays
 	// collapsible while scrolled. Runs after the scroll updates so the
-	// float reads the offsets the panels render with. See TheoryOfTreeTab
-	// and TheoryOfTUIDynamicPlanTab.
-	for _, kind := range t.tabKinds() {
-		if kind != tabTree && kind != tabPlan {
-			continue
-		}
-		idx := t.tabIndex(kind)
-		if idx < 0 || idx >= len(boxes) || idx >= len(displays) {
-			continue
-		}
-		t.withPane(kind, func() {
-			t.floatTreeControls(boxes[idx], displays[idx])
-		})
+	// float reads the offsets the panels render with. See TheoryOfTreeTab.
+	if idx := t.tabIndex(tabTree); idx >= 0 && idx < len(boxes) && idx < len(displays) {
+		t.floatTreeControls(boxes[idx], displays[idx])
 	}
 
 	taiui.Render(buildRoot(t, width, height, displays), t.screen)
 
 	// The terminal cursor follows the components that hold a text
-	// cursor: the chat input bar while focused, or a focused searching
-	// tree pane. The cursor is shown on the rise and hidden on the
+	// cursor: the chat input bar while focused, or the searching Tree
+	// pane. The cursor is shown on the rise and hidden on the
 	// fall, written after the frame is presented so the sequence stays
 	// serial with the screen's output. Between transitions the
 	// component's CursorAt records the editing position in the frame
@@ -2063,9 +1935,7 @@ func withTUIOutputObserver(run pipeline.Run, tui *TUI) pipeline.Run {
 		return func(yield func(*tree.Tree, error) bool) {
 			inner(func(tr *tree.Tree, err error) bool {
 				// Tap unconditionally: the terminal error arrives with a
-				// non-nil error and must render too. The session tree is
-				// also the Plan tab's source: setTree tracks the current
-				// loop and its plan root. See TheoryOfTUIDynamicPlanTab.
+				// non-nil error and must render too. See TheoryOfTreeTab.
 				tui.setTree(tr)
 				return yield(tr, err)
 			})

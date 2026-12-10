@@ -17,6 +17,7 @@ import (
 )
 
 const TheoryOfGoalMode = `
+
 Goal mode autonomously runs the generation pipeline in runs: one run repeats
 the generation loop for a set number of iterations (maxGoalIterations) until
 a loop emits a done block while applying no change blocks, and the goal
@@ -95,17 +96,6 @@ the runner executes one extra verification loop beyond the budget. A
 loop that fails or produces uncorrected malformed blocks carries
 corrective feedback into the next loop: the goal state is unknown or
 changes are missing, so the goal is not achieved.
-
-A done block is gated on the loop's own plan completion: each loop
-owns its plan — a plan root under its loop node — and while the
-declaring loop's plan carries pending entries, a done declaration is
-ignored: the run continues, the declaration opens no verification
-state and no review phase, and goalDonePendingPlanPrompt is carried
-into the next loop, which assesses the remaining work against the goal
-and completes it first. A plan is per-loop scaffolding and never
-carries across loops; cross-loop transfer is GoalFeedback and
-GoalLoopSummaries. Only a done block from a loop whose own plan
-carries no pending work can end the run.
 
 A change-free loop that emitted a done block achieves the run and ends
 it; analytical tasks that need no code changes end the same way, with
@@ -188,11 +178,12 @@ to os.Stdout so a TUI's state decorators capture the output without
 duplication. Verdicts and failure notes are routed through goalReporter:
 recorded as goal structure nodes (tree.TypeGoal) in the goal's session tree
 and forwarded through GoalTreeObserver when one is set (a display
-front-end's Tree tab), or written to the output writer (failure notes to
-stderr) otherwise.
+front-end's Tree tab), or written to the output writer (failure notes
+to stderr) otherwise.
 `
 
 const TheoryOfGoalNoTask = `
+
 Goal no-task theory:
 - A loop whose generation session has no task — no chat input was
   provided — is terminal, not a retryable failure: the pipeline has
@@ -204,6 +195,7 @@ Goal no-task theory:
 `
 
 const TheoryOfGoalCancellation = `
+
 Goal cancellation theory: a cancelled context ends the whole goal, not one
 loop and not one run. The user confirmed a quit, so no further loop may
 start — each would reassemble the context and fail the same way — and no
@@ -216,10 +208,11 @@ retryable error, and the consecutive-error counter does not apply.
 `
 
 const TheoryOfGoalReviewModel = `
+
 The loops after the first done block emitted together with change blocks
 run on the review models: the first such loop runs on the first review
-model, every later loop of the review phase runs on the next model in the
-configured order, and the selection wraps around to the first model after
+model, every later loop of the review phase runs on the next model in
+the configured order, and the selection wraps around to the first model after
 the last. The goal runner forks the selected model into each review-phase
 loop's scope as flags.ModelName, so the model that verifies and corrects
 the declared goal is independent of the model that made the changes. The
@@ -234,30 +227,28 @@ first attempt abandoned by the first-attempt policy, a disk change, or an
 exceeded context window — so the selection holds and the next loop retries
 on the same review model, which keeps the interrupted verification with
 the model that began it. A loop whose done declaration is overturned by
-its own plan still carrying pending entries or by malformed blocks
-completed normally, so it advances the rotation and keeps the run in the
-review phase, and the independence holds however the corrections unfold.
+its own malformed blocks completed normally, so it advances the rotation
+and keeps the run in the review phase, and the independence holds however
+the corrections unfold.
 When no review model is configured, post-done loops keep the default
 model.
 `
 
-// TheoryOfGoalRuns describes how a goal composes runs, and how the goal
-// ends. See TheoryOfGoalMode for one run's loop mechanism.
 const TheoryOfGoalRuns = `
+
 A goal is a sequence of independent runs, and a run is the goal-loop
 mechanism of TheoryOfGoalMode. A run starts from the initial context alone:
-it inherits no feedback, no loop summaries, and no plan from the previous
-run, so the model judges the goal from the current filesystem state and the
-original task, never from the earlier run's narration. The task decision is
-the one exception: it is made once per goal and forked into every run, so
-the base prompt stays stable.
+it inherits no feedback and no loop summaries from the previous run, so the
+model judges the goal from the current filesystem state and the original
+task, never from the earlier run's narration. The task decision is the one
+exception: it is made once per goal and forked into every run, so the base
+prompt stays stable.
 
 Each run opens with a gap analysis: its first loop compares the current
 filesystem state against the original goal, requirement by requirement,
 and reads the relevant files to do so. When the goal is already fully
 achieved, the first loop has no work to do: it emits a done block, applies
-no change block, starts no plan — a finished task has nothing to
-decompose — and ends the run with a summary block. Such a run is the
+no change block, and ends the run with a summary block. Such a run is the
 goal's terminal form — a single done loop — so the goal ends without
 further runs. The comparison leads because only it tells the loop which
 parts of the goal the current state already satisfies and which it must
@@ -303,7 +294,7 @@ cross-run record — the runs exchange no prompt material.
 // opens with the run opener assessment, a gap analysis before any
 // modification: when the current state already satisfies every requirement
 // of the goal, that loop emits the done block at once, applies no change
-// block, starts no plan, and ends the run and the goal. A loop that ends
+// block, and ends the run and the goal. A loop that ends
 // with neither change blocks nor a done block is a model output failure and
 // never ends its run. The completion assessment is a gap analysis: what was
 // NOT done is checked against the original goal as well as the correctness
@@ -318,10 +309,10 @@ cross-run record — the runs exchange no prompt material.
 const GoalSystemPrompt = `
 **Goal-Directed Multi-Loop Execution:**
 
-You are working toward a goal that repeats independent runs, and each run may take multiple loops. Every run starts from the current filesystem state alone: it carries no feedback, no summaries, and no plan from an earlier run. Every loop starts fresh too: you re-read the codebase from the current filesystem state, assess the gap against the goal, and make changes and run tests only when the assessment finds a gap. Changes from earlier loops and runs are visible on disk but not in conversation history.
+You are working toward a goal that repeats independent runs, and each run may take multiple loops. Every run starts from the current filesystem state alone: it carries no feedback and no summaries from an earlier run. Every loop starts fresh too: you re-read the codebase from the current filesystem state, assess the gap against the goal, and make changes and run tests only when the assessment finds a gap. Changes from earlier loops and runs are visible on disk but not in conversation history.
 
 **Run Opener Assessment:**
-The first loop of every run opens with a gap analysis, not a modification: before any file changes, compare the current filesystem state against the original goal in the user input, requirement by requirement, reading the relevant files and checking what is already done as well as what is missing. When the analysis finds the goal already fully achieved — every requirement satisfied, nothing incorrect, nothing missing — the run has no work to do: emit a done block, then a summary block, apply no change block, start no plan — a finished task has nothing to decompose — even when the plan tree is available, and stop. That single done loop is the goal's terminal form, so the goal ends without further runs. When the analysis finds a gap, work on it per the rules below. The comparison comes first because only it tells the loop which parts of the goal the current state already satisfies and which it must still supply.
+The first loop of every run opens with a gap analysis, not a modification: before any file changes, compare the current filesystem state against the original goal in the user input, requirement by requirement, reading the relevant files and checking what is already done as well as what is missing. When the analysis finds the goal already fully achieved — every requirement satisfied, nothing incorrect, nothing missing — the run has no work to do: emit a done block, then a summary block, apply no change block, and stop. That single done loop is the goal's terminal form, so the goal ends without further runs. When the analysis finds a gap, work on it per the rules below. The comparison comes first because only it tells the loop which parts of the goal the current state already satisfies and which it must still supply.
 
 **Rules:**
 - Work toward the goal described in the user input. When the assessment finds a gap — in the run's first loop or in a later one — make concrete changes (code modifications, tests, documentation) to advance the goal.
@@ -613,11 +604,11 @@ type GoalRun func(ctx context.Context, output io.Writer) GoalResult
 
 // GoalSystemPromptText assembles the goal-mode system prompt: the codes base
 // prompt — introduced only when the task decision judges the session's task a
-// programming task (see TheoryOfTaskDecision) — the goal system prompt, the
-// component sections, and the plan-availability note. The cross-loop material
-// — the previous loops' summaries and the previous loop's feedback — never
-// enters this prompt: it travels in the loop's initial user context instead
-// (see GoalContextUserPromptText), so the system prompt stays byte-identical
+// programming task (see TheoryOfTaskDecision) — the goal system prompt, and
+// the component sections. The cross-loop material — the previous loops'
+// summaries and the previous loop's feedback — never enters this prompt: it
+// travels in the loop's initial user context instead (see
+// GoalContextUserPromptText), so the system prompt stays byte-identical
 // across the loops of a run and remains in the LLM prefix cache while only
 // the per-loop context changes. The go command forks this as its SystemPrompt
 // provider; see cmd/tai.TheoryOfGoModuleDefault.
@@ -631,13 +622,6 @@ func GoalSystemPromptText(
 	}
 	prompt += GoalSystemPrompt + "\n" +
 		comps.PromptSections()
-	// Plan availability: the plan-op component's presence marks the plan
-	// machinery, which CodesComponents includes unconditionally; the note
-	// tells the goal-mode model the plan tree is available alongside the
-	// continue mechanism. See TheoryOfPlan.
-	if hasPlanOpComponent(comps) {
-		prompt += "\n\n" + goalPlanModeNote
-	}
 	return SystemPrompt(prompt)
 }
 
@@ -690,9 +674,8 @@ type goalLoopState struct {
 }
 
 // goalLoopNodeName names the session-tree node of one goal loop. The
-// runner writes the loop node before the loop runs, and the done gate
-// resolves the declaring loop's plan root from the same name, so both
-// sides share one source of truth. See TheoryOfGoalMode.
+// runner writes the loop node before the loop runs, and every session
+// node of the loop hangs under it. See TheoryOfGoalMode.
 func goalLoopNodeName(loop int) string {
 	return fmt.Sprintf("loop-%d", loop)
 }
@@ -803,20 +786,17 @@ func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalRep
 // applyLoopSuccess folds a successful loop into the runner state:
 // uncorrected malformed blocks carry re-emit feedback into the next
 // loop; a done block from a loop that applied no change blocks achieves
-// the run — the run's only exit, but only when the
-// loop's own plan carries no pending entries: a done declaration
-// emitted while the loop's plan work is pending is ignored and the
-// next loop completes the work first; a loop that applied change
-// blocks never ends the run — even when it also emits a done block,
-// because the changes must be checked by the next loop — and the
-// declaring loop's diff travels into the next loop's feedback for
-// review; a review-phase loop that applies corrections without
-// declaring done hands its own diff forward the same way; a loop that
-// applied no change blocks without a done block is a model output
-// failure, so the runner carries corrective feedback into the next loop
-// and continues; a clean loop with changes and no done block outside the
-// review phase clears the feedback. See TheoryOfGoalMode,
-// goalReviewDiffPrompt and TheoryOfGoalReviewModel.
+// the run — the run's only exit; a loop that applied change blocks never
+// ends the run — even when it also emits a done block, because the
+// changes must be checked by the next loop — and the declaring loop's
+// diff travels into the next loop's feedback for review; a review-phase
+// loop that applies corrections without declaring done hands its own
+// diff forward the same way; a loop that applied no change blocks
+// without a done block is a model output failure, so the runner carries
+// corrective feedback into the next loop and continues; a clean loop
+// with changes and no done block outside the review phase clears the
+// feedback. See TheoryOfGoalMode, goalReviewDiffPrompt and
+// TheoryOfGoalReviewModel.
 func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter goalReporter) bool {
 	s.consecutiveErrors = 0
 	s.lastErrMsg = ""
@@ -840,23 +820,6 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 			foundDone = true
 			break
 		}
-	}
-
-	// A done block ends the run only when the declaring loop's own
-	// plan carries no pending entries: each loop owns its plan under
-	// its loop node, the done protocol requires that plan to be
-	// complete first, and a declaration emitted while the loop's plan
-	// work is pending is ignored — it advances no verification state —
-	// while the next loop assesses the remaining work and completes it
-	// first. A previous loop's unfinished plan never blocks a later
-	// loop's done block. See TheoryOfGoalMode.
-	if foundDone && planHasPendingWork(result.SessionTree, planRootNameOf(goalLoopNodeName(loopsRun))) {
-		reporter.failure(fmt.Sprintf(
-			"Goal loop %d emitted a done block while its own plan still carries pending entries; the done block was ignored.\n",
-			loopsRun))
-		s.pendingDoneVerification = false
-		s.feedback = GoalFeedback(goalDonePendingPlanPrompt)
-		return false
 	}
 
 	// A change-free loop that emitted the done block is the run's only

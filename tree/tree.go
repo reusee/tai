@@ -51,12 +51,6 @@ tree theory: writes and transforms on immutable path-copying trees.
   InsertTime values; a node present in both trees must be logically
   identical (same parent, type, author, and content) or the merge fails
   and the receiver is unchanged.
-- Plan revision: a plan whose content changes is rewritten with Modify —
-  the node keeps its identity, position, and chronology, and a direct
-  rewrite avoids the drift of re-emitting the whole plan as a new node. A
-  plan abandoned in direction is aborted: Abort writes an abort child under
-  it, recording who aborted and why, and the replacement plan is a new
-  node.
 - A block node without children is an unprocessed block, except blocks that
   need no processing (done, summary). Block execution results are written
   as block-result child nodes by the program.
@@ -64,7 +58,7 @@ tree theory: writes and transforms on immutable path-copying trees.
   classifies the node, the name marks its kind. There is no separate
   category field — the prefix is part of the type and Type.Prefix derives
   it — so the write surface, merge identity, and chronology stay type-only.
-  The prefixes are structure (root, run, loop, attempt, goal, plan), message
+  The prefixes are structure (root, run, loop, attempt, goal), message
   (system, user, model, finish, thoughts, done, abort — finish and thoughts
   carry the model output's finish reason and reasoning trace), event (one
   subtype per recorded occurrence: generator, usage, truncated, retry,
@@ -77,8 +71,7 @@ tree theory: writes and transforms on immutable path-copying trees.
   the model's output, and the verdict with its basis), and error. Every
   event subtype's name equals
   the event node name prefix the pipeline writes, so typed event nodes
-  carry their kind in their names. A plan node is structure, not message:
-  the plan tree is the flow definition of a loop. A run node groups the
+  carry their kind in their names. A run node groups the
   loops of one goal run, so the tree attributes every occurrence to its
   run and its loop. Summary is a block kind: it records the response's
   summary block, not a message.
@@ -115,14 +108,13 @@ Subtree extraction theory:
 type Type string
 
 // Structure types describe the session's shape: the tree root, the loops
-// of a goal run, the attempts of a session, the goal runner's verdicts,
-// and the plan tree.
+// of a goal run, the attempts of a session, and the goal runner's
+// verdicts.
 const (
 	TypeRoot    Type = "structure::root"
 	TypeLoop    Type = "structure::loop"
 	TypeAttempt Type = "structure::attempt"
 	TypeGoal    Type = "structure::goal"
-	TypePlan    Type = "structure::plan"
 )
 
 // Message types carry session messages. Finish and thoughts carry the
@@ -687,8 +679,7 @@ func (t *Tree) Delete(name string) (*Tree, error) {
 }
 
 // Abort marks the node as abandoned by writing an abort child under it,
-// recording who aborted and why. Plan revision is Abort plus a new node,
-// never a mutation. See TheoryOfTree.
+// recording who aborted and why. See TheoryOfTree.
 func (t *Tree) Abort(name string, by Author, reason string) (*Tree, error) {
 	if _, ok := t.byName[name]; !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownParent, name)

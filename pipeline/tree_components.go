@@ -87,18 +87,16 @@ immutable tree, and one run owns exactly one tree.
   and its type is the block kind it records, so a shell block is a
   shell node, and a done block becomes a done node.
 - The header parent parameter serves the node placement of the kind
-  that reads it: new-plan and response read parent and name together
-  to place the plan or model node a component writes, and plan-op
-  reads parent as the optional plan entry a subtask refines. Both
-  parameters are required for new-plan and response; a missing
-  parameter, a name declared twice in one batch, or a parent absent
-  from the tree is a naming fault. One naming fault discards the whole
-  batch, writes an error node, and joins the shared block-correction
-  budget (see TheoryOfUnknownBlockKinds), so the model re-emits the
-  batch with corrected parameters. Every other kind ignores the
-  parameter, and the prompt directs the model to omit it there:
-  describing a parameter as merely ineffective invites the model to
-  keep writing it.
+  that reads it: response reads parent and name together to place the
+  model node its component writes. Both parameters are required; a
+  missing parameter, a name declared twice in one batch, or a parent
+  absent from the tree is a naming fault. One naming fault discards
+  the whole batch, writes an error node, and joins the shared
+  block-correction budget (see TheoryOfUnknownBlockKinds), so the
+  model re-emits the batch with corrected parameters. Every other kind
+  ignores the parameter, and the prompt directs the model to omit it
+  there: describing a parameter as merely ineffective invites the
+  model to keep writing it.
 - Malformed blocks and unavailable-kind blocks join the tree as error
   nodes (program author) under the current response, written by
   recordAttemptErrorNodes regardless of the correction budget: the
@@ -134,9 +132,8 @@ immutable tree, and one run owns exactly one tree.
   subtree: the session's tree projected onto its decision-level nodes
   (every node outside the block and event categories, summary nodes
   included) and rendered from the session root, so the summary carries
-  the session's plans, decisions, and earlier summaries — without
-  execution detail and without other loops' content (see
-  tree.TheoryOfSubtree).
+  the session's decisions and earlier summaries — without execution
+  detail and without other loops' content (see tree.TheoryOfSubtree).
 - The run's Result carries the final session tree, so callers outside
   the loop — a review pass, a display front-end — extract subtree
   projections from it (see tree.TheoryOfSubtree). In goal mode every
@@ -157,11 +154,10 @@ session's structure stays visible.
 - Every block parsed from the model output is recorded under that
   output's model node. A block is the model's own act, so a header
   parent parameter never moves it.
-- The header parent parameter is read by three kinds only: new-plan and
-  response require it together with name
-  (parent=<node-name>&name=<unique-name>) to place the named plan or
-  response node, and plan-op takes it as the optional plan entry a
-  subtask refines.
+- The header parent parameter is read by one kind only: response
+  requires it together with name
+  (parent=<node-name>&name=<unique-name>) to place the named response
+  node.
 - Every other kind — go-src, ingest, change, shell, go-test, and the
   rest — takes only the parameters its own kind documents.
   Omit the parent parameter there: the block node already hangs under
@@ -170,28 +166,6 @@ session's structure stays visible.
   duplicate name or unknown parent discards the whole batch of block
   nodes and produces a System note listing the errors; re-emit the
   batch with corrected parameters.
-- Plans are revised by abort, never by mutation: recording a new plan
-  under an existing plan node aborts the old plan (an abort child
-  records who and why) and records the new plan as its child.
-`
-
-const NewPlanBlockSystemPrompt = `
-New-Plan Block Kind:
-
-Use the "new-plan" kind to record or revise a plan in the session tree.
-The opening header MUST carry parent and name parameters, for example
-new-plan:?parent=plan-1&name=plan-2. The body is the plan text.
-
-**Rules:**
-- When parent names an existing plan node, the program aborts that
-  plan (writing an abort child) and records the new plan as its child;
-  this is how a plan is revised. When parent names any other node, the
-  plan is recorded under it.
-- name must be globally unique. A duplicate name or unknown parent
-  discards the whole block batch and produces a System note naming the
-  errors.
-- The confirmation arrives as user content in the next round; emit the
-  summary block after it, per the shared block rules.
 `
 
 const ResponseBlockSystemPrompt = `
@@ -249,21 +223,6 @@ func initialUserText(state generators.State) string {
 	return strings.Join(texts, "\n")
 }
 
-// NewPlanComponent returns the new-plan block component: the model names
-// the plan node (parent and name header parameters) and the component
-// writes it, aborting an existing plan under the same parent first —
-// plan revision is abort plus a new node. See TheoryOfSessionTree and
-// tree.TheoryOfTree.
-func NewPlanComponent() components.Component {
-	return components.Component{
-		Kind:          "new-plan",
-		PromptSection: NewPlanBlockSystemPrompt,
-		Process: func(ctx context.Context, pctx *components.ProcessContext) components.ProcessResult {
-			return writeNamedTreeNodes(pctx, tree.TypePlan, "plan")
-		},
-	}
-}
-
 // ResponseComponent returns the response block component: the model
 // names the response node and the component writes the body into it.
 // See TheoryOfSessionTree.
@@ -277,18 +236,15 @@ func ResponseComponent() components.Component {
 	}
 }
 
-// writeNamedTreeNodes writes one named plan or response node per block,
-// reading the parent and name header parameters. A block missing a
-// parameter, naming an unknown parent, or colliding with an existing
-// name is skipped with feedback text; the plan revision aborts the old
-// plan first. The loop's plan root is never aborted (see
-// TheoryOfPlan). See TheoryOfSessionTree.
+// writeNamedTreeNodes writes one named response node per block, reading
+// the parent and name header parameters. A block missing a parameter or
+// naming an unknown parent is skipped with feedback text. See
+// TheoryOfSessionTree.
 func writeNamedTreeNodes(pctx *components.ProcessContext, typ tree.Type, prefix string) components.ProcessResult {
 	tr := pctx.SessionTree
 	if tr == nil {
 		return components.ProcessResult{}
 	}
-	planRoot := planRootNameOf(pctx.SessionParent)
 	var parts []generators.Part
 	for _, block := range pctx.Blocks {
 		name := block.Attributes["name"]
@@ -299,25 +255,11 @@ func writeNamedTreeNodes(pctx *components.ProcessContext, typ tree.Type, prefix 
 				prefix, block.Boundary)))
 			continue
 		}
-		parentNode, ok := tr.Node(parent)
-		if !ok {
+		if _, ok := tr.Node(parent); !ok {
 			parts = append(parts, generators.Text(fmt.Sprintf(
 				"[Session tree] The %s block %q was not recorded: parent %q does not exist in the session tree.\n\n",
 				prefix, name, parent)))
 			continue
-		}
-		// Plan revision aborts the superseded plan before the new plan is
-		// recorded. The loop's plan root is exempt: it is
-		// program-managed, and a new-plan block naming it as parent must
-		// never abort the flow. See TheoryOfPlan.
-		if typ == tree.TypePlan && parentNode.Type == tree.TypePlan && parent != planRoot {
-			aborted, err := tr.Abort(parent, tree.AuthorModel, "superseded by "+name)
-			if err != nil {
-				parts = append(parts, generators.Text(fmt.Sprintf(
-					"[Session tree] The %s block %q was not recorded: %v\n\n", prefix, name, err)))
-				continue
-			}
-			tr = aborted
 		}
 		next, err := tr.Write(parent, name, typ, tree.AuthorModel, block.Body)
 		if err != nil {
@@ -342,8 +284,7 @@ func writeNamedTreeNodes(pctx *components.ProcessContext, typ tree.Type, prefix 
 // an error node, and returns the naming errors. Every block node hangs
 // under the attempt's model node: a block is the model's own act, so a
 // header parent parameter never moves it. The parameter serves the node
-// placement of its own kind: new-plan and response read parent and name
-// together, plan-op reads parent as the plan entry a subtask refines.
+// placement of its own kind: response reads parent and name together.
 // A block node's type and auto name follow the block kind. The returned
 // names align with collected by index. See TheoryOfSessionTree.
 func writeBlockNodes(
@@ -363,7 +304,7 @@ func writeBlockNodes(
 		if err := validateBlockParent(tr, block); err != nil {
 			namingErrs = append(namingErrs, err.Error())
 		}
-		if block.Kind != "new-plan" && block.Kind != "response" {
+		if block.Kind != "response" {
 			continue
 		}
 		if name := block.Attributes["name"]; name != "" {
@@ -444,13 +385,12 @@ func writeBlockNode(tr *tree.Tree, parent string, block blocks.Block) (*tree.Tre
 }
 
 // validateBlockParent checks one block's session-tree placement: every
-// block node hangs under the attempt's model node, so only a new-plan
-// or response block needs a placement check — it must carry both parent
-// and name, and the parent must exist in the tree. See
-// TheoryOfSessionTree.
+// block node hangs under the attempt's model node, so only a response
+// block needs a placement check — it must carry both parent and name,
+// and the parent must exist in the tree. See TheoryOfSessionTree.
 func validateBlockParent(tr *tree.Tree, block blocks.Block) error {
 	switch block.Kind {
-	case "new-plan", "response":
+	case "response":
 		parent := block.Attributes["parent"]
 		if parent == "" {
 			return fmt.Errorf("block kind %q (boundary %q) needs a parent header parameter", block.Kind, block.Boundary)
@@ -548,8 +488,8 @@ func treeOutlinePart(tr *tree.Tree, parent string) generators.Text {
 // outside the block and event families, plus summary nodes, which are
 // block types but carry the earlier summaries the handoff must preserve
 // — rendered from the session root, so the handoff summary carries the
-// session's plans, decisions, and earlier summaries without execution
-// detail and without other loops' content. See TheoryOfSessionTree and
+// session's decisions and earlier summaries without execution detail and
+// without other loops' content. See TheoryOfSessionTree and
 // tree.TheoryOfSubtree.
 func handoffOutlinePart(tr *tree.Tree, parent string) string {
 	if tr == nil {
@@ -568,8 +508,8 @@ func handoffOutlinePart(tr *tree.Tree, parent string) string {
 }
 
 // handoffInput prefixes the incomplete output with the handoff subtree
-// outline, so the handoff summary carries the session's plans, decisions,
-// and earlier summaries — without the block and block-result execution
+// outline, so the handoff summary carries the session's decisions and
+// earlier summaries — without the block and block-result execution
 // detail — into the retry attempt. An empty output yields an empty input,
 // keeping the caller's threshold gate. See TheoryOfSessionTree and
 // tree.TheoryOfSubtree.
