@@ -36,6 +36,10 @@ The report is a ModelResolutionError rendered as multiple lines; the first
 line keeps the invalid-model framing so existing diagnostics and log searches
 keep working. Name lists are sorted and capped: the report stays readable and
 byte-identical for equal configurations.
+
+A command-line redirect is consulted before aliases and before a spec's own
+redirect fields, so it overrides the configuration for the same path and may
+name a path the configuration does not define. See TheoryOfModelRedirect.
 `
 
 	knownGeneratorTypes = "openai, openrouter, deepseek, baidu, tencent, huoshan, gemini, aliyun, zhipu, ollama, vercel, nvidia, azure, bedrock, opencode-go, systemone, decisions"
@@ -109,7 +113,11 @@ func formatNameList(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-func resolveSpec(name string, roots []Spec) (Spec, error) {
+func resolveSpec(name string, roots []Spec, cliRedirects ...ModelRedirects) (Spec, error) {
+	var redirects ModelRedirects
+	if len(cliRedirects) > 0 {
+		redirects = cliRedirects[0]
+	}
 	requested := name
 	// A leading "/" marks an absolute path resolved from the spec root,
 	// the same syntax an absolute Redirect accepts, so "/foo/bar"
@@ -119,6 +127,38 @@ func resolveSpec(name string, roots []Spec) (Spec, error) {
 	var process []string
 
 	for {
+		// A command-line redirect wins over aliases and over the
+		// redirect fields a spec carries, so the command line
+		// overrides the configuration for the same path. Every step
+		// re-enters here, so an alias target and a configured redirect
+		// target are redirected in turn.
+		if redirected, steps, err := followModelRedirects(requested, name, redirects); err != nil {
+			return Spec{}, err
+		} else if redirected != name {
+			process = append(process, steps...)
+			name = redirected
+			continue
+		}
+
+		if name == "" {
+			return Spec{}, &ModelResolutionError{
+				Model:   requested,
+				Reason:  "empty model name",
+				Process: process,
+			}
+		}
+
+		// The visited set marks every name resolution reaches, so an
+		// alternation between aliases and redirects terminates.
+		if visited[name] {
+			return Spec{}, &ModelResolutionError{
+				Model:   requested,
+				Reason:  fmt.Sprintf("redirect cycle detected: %q was already resolved", name),
+				Process: process,
+			}
+		}
+		visited[name] = true
+
 		// build alias map
 		aliasMap := make(map[string]string)
 		var collectAliases func(spec Spec, prefix string)
@@ -144,23 +184,7 @@ func resolveSpec(name string, roots []Spec) (Spec, error) {
 		if target, ok := aliasMap[name]; ok {
 			process = append(process, fmt.Sprintf("alias: %q -> %q", name, target))
 			name = target
-		}
-
-		if visited[name] {
-			return Spec{}, &ModelResolutionError{
-				Model:   requested,
-				Reason:  fmt.Sprintf("redirect cycle detected: %q was already resolved", name),
-				Process: process,
-			}
-		}
-		visited[name] = true
-
-		if name == "" {
-			return Spec{}, &ModelResolutionError{
-				Model:   requested,
-				Reason:  "empty model name",
-				Process: process,
-			}
+			continue
 		}
 
 		parts := strings.Split(name, "/")
@@ -387,6 +411,7 @@ func (Module) GetGenerator(
 	newBedrock NewBedrock,
 	newOpenCodeGo NewOpenCodeGo,
 	confidential ConfidentialMode,
+	redirects ModelRedirects,
 	logger logs.Logger,
 ) GetGenerator {
 	return func(name string) (Generator, error) {
@@ -394,7 +419,25 @@ func (Module) GetGenerator(
 		logger.InfoContext(context.Background(), "resolving generator",
 			"name", name,
 			"confidential", bool(confidential),
+			"redirects", len(redirects),
 		)
+
+		// A command-line redirect rewrites the name before any other
+		// resolution, so the target may be a configured generator, a
+		// built-in shortcut, or the ollama shorthand.
+		if redirected, _, err := followModelRedirects(name, name, redirects); err != nil {
+			logger.WarnContext(context.Background(), "model redirect failed",
+				"name", name,
+				"error", err,
+			)
+			return nil, err
+		} else if redirected != name {
+			logger.InfoContext(context.Background(), "model name redirected",
+				"name", name,
+				"target", redirected,
+			)
+			name = redirected
+		}
 
 		// user-defined first
 		specs, err := getSpecs()
@@ -410,7 +453,7 @@ func (Module) GetGenerator(
 			"count", len(specs),
 		)
 		var resolveErr error
-		if resolvedSpec, err := resolveSpec(name, specs); err == nil {
+		if resolvedSpec, err := resolveSpec(name, specs, redirects); err == nil {
 			logger.InfoContext(context.Background(), "generator spec resolved",
 				"name", name,
 				"generator", resolvedSpec.Name,

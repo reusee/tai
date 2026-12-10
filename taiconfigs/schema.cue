@@ -97,6 +97,14 @@ confidential_mode?: bool
 // review_models lists the models the goal run's review phase runs on, in order.
 review_models?: [...string]
 
+// model_redirects maps a model name to the name resolution continues at,
+// overriding a generator's own redirect for the same path. Sources and
+// targets are model paths; a leading "/" is insignificant on either side.
+// A rule from a more local config file wins over the same source in a more
+// global one, and a -model-redirect flag rule overrides a configured rule
+// for the same source.
+model_redirects?: {[string]: string}
+
 // ignore excludes files or patterns from the context.
 ignore?: [...string]
 

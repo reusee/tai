@@ -94,6 +94,7 @@ The fixed-prompt words take no argument and may be combined with `chat` in any o
 | Flag | Description |
 |------|-------------|
 | `-model <name>` | Model used for generation |
+| `-model-redirect <src>:<dst>` | Redirect a model name to another model name, overriding a `model_redirects` rule or a generator's `redirect` for the same source. The source need not be a configured generator. The argument splits at its last colon, so a source may carry one, as `ollama:<model>` does. Repeat the flag to add rules |
 | `-fast-model <name>` | Model used for summarization and lightweight tasks |
 | `-handoff-model <name>` | Model used for handoff. Falls back to the fast model, then the default model |
 | `-decision-model <name>` | Model that judges the session task: whether it is a programming task and whether it is read-only |
@@ -244,6 +245,18 @@ generators: [
 ]
 ```
 
+### Model redirects
+
+The top-level `model_redirects` key holds the same rules as the `-model-redirect` flag, so one configuration serves every command:
+
+```cue
+model_redirects: {
+    "main":     "/qwen/35b/or"
+    "/qwen/or": "/qwen/35b/or"
+}
+```
+
+Sources and targets are model paths, and a leading `/` is insignificant. A rule from a more local file wins over the same source in a more global one. A `-model-redirect` rule overrides a configured rule for the same source.
 ### API keys
 
 API keys are configuration and environment only; they are not command-line flags.
