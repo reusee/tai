@@ -49,7 +49,7 @@ writes — every node the run records: user inputs, responses and their
 summaries, blocks and their results, the attempt structure nodes, the
 loop's own event nodes (generator specs, per-attempt usage, truncations,
 retries, handoffs, synthesized completions, component and idle
-continuations, thought summaries, API errors, and the terminal error),
+continuations, API errors, and the terminal error),
 the finish and thoughts message nodes carrying the model output's finish
 reason and reasoning trace, and the goal runner's verdict nodes in goal
 mode — the Output tab streams the model output, and the Logs tab
@@ -66,16 +66,9 @@ RunOptions.StateDecorators by runWithTUI: text parts stream to the Output
 tab, thoughts are separated from non-thought content by a blank line,
 tool calls render as markers, and errors are shown inline.
 Raw thoughts are suppressed
-from the Output tab only when -no-thoughts is set; when
--summarize-thoughts is enabled, the raw stream keeps flowing to
-the Output tab while the periodic summaries render in the Tree tab from
-the thought-summary event nodes (see
-pipeline.TheoryOfThoughtsSummarize), and the
-per-attempt usage lines render from the usage event nodes (see
-pipeline.TheoryOfUsageLogging). Suppressing the raw stream under
--summarize-thoughts would blank the Output tab during long
-thinking phases — leaving no live feedback and making the session look
-stalled — so the two tabs show both streams concurrently. The tuiOutputState's Flush
+from the Output tab only when -no-thoughts is set, and the
+per-attempt usage lines render in the Tree tab from the usage event nodes
+(see pipeline.TheoryOfUsageLogging). The tuiOutputState's Flush
 terminates a partial last line of the Output tab: streamed model output
 often ends without a trailing newline, and without termination a later
 write to the Output tab — e.g., command output written via the Output
@@ -2011,10 +2004,7 @@ func withTUICancellation(run pipeline.Run) pipeline.Run {
 }
 
 // tuiShowThoughts returns whether the TUI's Output tab displays raw reasoning
-// thoughts. Only the -thoughts flag governs it: -summarize-thoughts adds
-// periodic summaries in the Tree tab but never suppresses the raw stream,
-// because blanking the focused Output tab during long thinking phases leaves
-// no live feedback and makes the session look stalled. See TheoryOfTUI.
+// thoughts. Only the -thoughts flag governs it. See TheoryOfTUI.
 func tuiShowThoughts(thoughts flags.Thoughts) bool {
 	if thoughts.Value != nil {
 		return *thoughts.Value

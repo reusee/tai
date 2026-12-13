@@ -67,8 +67,6 @@ Architectural constraints:
   token budget; context is managed solely by pruning, staging, and
   deterministic file ordering. Handoff (TheoryOfHandoff) condenses
   truncated output for one-shot error recovery, not persistent history.
-  Thought summarization (TheoryOfThoughtSummarize) writes to the user's
-  screen for readability; it never feeds back as compressed context.
 
 - No blind exploration. The initial context always carries the complete
   declaration surface, so the model never starts from nothing;
@@ -302,15 +300,15 @@ type StateDecorator func(generators.State) generators.State
 // result as the run progresses; every notable occurrence — attempt
 // lifecycle (start, completion, truncation), request parameters,
 // retries and handoffs, synthesized completion summaries, attempt
-// finish reasons, per-attempt token usage, periodic thought summaries,
-// and component-triggered or idle continuations — is first recorded as
-// an event node in the session tree and then the full tree is yielded,
-// the moment its facts are known, with the terminal error, if any,
-// arriving with the final yield's error component. Every yield carries
-// the whole tree, so a consumer renders — and projects — the same tree
-// the pipeline writes, with no separately maintained display state.
-// Callers may suspend and resume the run via iter.Pull2, inspecting
-// the result between pulls. See TheoryOfLoops and TheoryOfLoopEvents.
+// finish reasons, per-attempt token usage, and component-triggered or
+// idle continuations — is first recorded as an event node in the
+// session tree and then the full tree is yielded, the moment its facts
+// are known, with the terminal error, if any, arriving with the final
+// yield's error component. Every yield carries the whole tree, so a
+// consumer renders — and projects — the same tree the pipeline writes,
+// with no separately maintained display state. Callers may suspend and
+// resume the run via iter.Pull2, inspecting the result between pulls.
+// See TheoryOfLoops and TheoryOfLoopEvents.
 type Run func(ctx context.Context, opts RunOptions, result *Result) iter.Seq2[*tree.Tree, error]
 
 // generationResult is the outcome of one generation: the updated
@@ -1850,18 +1848,6 @@ func (Module) Run(
 					ls.state = decorator(ls.state)
 				}
 			}
-
-			// Thought summaries produced during generation join the
-			// session tree: bind the ThoughtsSummarize layer's emitter,
-			// when the command wrapped one, to the guarded yield. Each
-			// summary is recorded as a thought-summary event node and the
-			// full tree is yielded. Summaries are produced synchronously
-			// inside phase execution on this goroutine, so the reentrant
-			// yield is safe. See TheoryOfLoopEvents and
-			// TheoryOfThoughtsSummarize.
-			installThoughtSummaryEmitter(ls.state, func(summary string) {
-				ls.writeEventNode("thought-summary", "thought summary:\n"+summary)
-			})
 
 			// The main loop: each iteration is one generation. A
 			// generation produces a summary and parts; when parts exist,

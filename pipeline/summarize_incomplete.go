@@ -72,7 +72,7 @@ had already generated.
 
 The fixed instructional prompt (HandoffSystemPrompt) is placed in the
 system prompt; the user content carries only the dynamic incomplete
-output. The same split applies to thought summarization.
+output.
 `
 
 // TheoryOfHandoffUsageAccounting explains how the handoff request's own

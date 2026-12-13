@@ -13,10 +13,9 @@ tai handoff model theory:
   the fast model (FastModelName) is used if configured; otherwise the default
   model (ModelName) is used. A configured but unresolvable model fails with an
   error rather than silently falling back, so misconfiguration is surfaced.
-- GetHandoffGenerator provides the handoff model (or the fallback) for thought
-  summarization, which needs a single stable generator. GetHandoffGenerators
-  provides a single-element slice containing the resolved handoff model for
-  handoff generation.
+- GetHandoffGenerator provides the handoff model (or the fallback) as a single
+  generator. GetHandoffGenerators provides a single-element slice containing
+  the resolved handoff model for handoff generation.
 - A resolution failure names the selection that produced the name — the
   handoff model flag or the fast model flag — and wraps the resolver's
   detailed invalid-model report, so the configuration that holds the wrong
@@ -25,8 +24,7 @@ tai handoff model theory:
 
 // GetHandoffGenerator returns the primary handoff generator: the
 // handoff model when configured, otherwise the fast model,
-// otherwise the default model. Used by thought summarization, which needs
-// a single stable generator. See TheoryOfHandoffModel.
+// otherwise the default model. See TheoryOfHandoffModel.
 type GetHandoffGenerator func() (generators.Generator, error)
 
 func (Module) GetHandoffGenerator(

@@ -1,16 +1,16 @@
 // applications
 cmd_ai?: {
-  model_name?: string
+model_name?: string
   model?: string
-  // fast_model_name specifies the fast model for summarization and lightweight tasks.
+  // fast_model_name specifies the fast model, the handoff fallback.
   fast_model_name?: string
-  // fast_model is an alias for fast_model_name.
-  // handoff_model_name specifies the model used for handoff.
-handoff_model_name?: string
-// handoff_model is an alias for handoff_model_name.
-handoff_model?: string
+// fast_model is an alias for fast_model_name.
   fast_model?: string
-// decision_model_name specifies a model reserved for future decision
+  // handoff_model_name specifies the model used for handoff.
+  handoff_model_name?: string
+  // handoff_model is an alias for handoff_model_name.
+  handoff_model?: string
+  // decision_model_name specifies a model reserved for future decision
   // tasks; it is currently unused.
   decision_model_name?: string
   // decision_model is an alias for decision_model_name.
@@ -23,9 +23,8 @@ fast_model_name?: string
 fast_model?: string
 
 // handoff_model specifies the model used for handoff: the summarization
-// of truncated or failed generation output before retry, and periodic
-// thought summaries. When empty, the fast model is used if configured;
-// otherwise the default model is used.
+// of truncated or failed generation output before retry. When empty, the
+// fast model is used if configured; otherwise the default model is used.
 handoff_model?: string
 // handoff_model_name is an alias for handoff_model.
 handoff_model_name?: string
@@ -42,12 +41,12 @@ max_init_tokens?: int
 // extra_system_prompt provides additional instructions to the AI.
 // Accepts a single string or a list of strings; values from multiple
 // config files are aggregated additively.
+extra_system_prompt?: string | [...string]
 // family_extra_system_prompt provides additional instructions to the AI
 // keyed by model family. Accepts a map from family name to a single string
 // or a list of strings; values from multiple config files are aggregated
 // additively per family.
 family_extra_system_prompt?: {[string]: string | [...string]}
-extra_system_prompt?: string | [...string]
 
 // match provides a regex to filter files by path.
 match?: string
@@ -71,9 +70,6 @@ shell?: bool
 
 // thoughts controls whether model reasoning thoughts are shown in output.
 thoughts?: bool
-
-// summarize_thoughts enables periodic summarization of model reasoning thoughts.
-summarize_thoughts?: bool
 
 // temperature controls the randomness of the output.
 temperature?: float
@@ -156,15 +152,14 @@ go?: {
 
 	// envs provides additional environment variables for the 'go list' command.
 	envs?: [...string]
-// extra_system_prompt provides Go-specific additional instructions to
+	// extra_system_prompt provides Go-specific additional instructions to
 	// the AI. Unlike the top-level extra_system_prompt, these are
 	// introduced whenever the codes generation pipeline is active (go,
 	// any, goal commands); the ai command is unaffected.
-// family_extra_system_prompt provides Go-specific additional
-// instructions to the AI keyed by model family.
-family_extra_system_prompt?: {[string]: string | [...string]}
-	
 	extra_system_prompt?: string | [...string]
+	// family_extra_system_prompt provides Go-specific additional
+	// instructions to the AI keyed by model family.
+	family_extra_system_prompt?: {[string]: string | [...string]}
 }
 
 // go_envs is a top-level alias for go.envs, providing additional
@@ -308,11 +303,6 @@ tui?: {
 		color?: string
 	}]
 }
-// thoughts_summarize_language sets the output language for thought summaries.
-// When empty (the default), no language hint is given to the summarizer.
-// When set (e.g., "zh", "en"), the summarizer is instructed to output
-// summaries in that language.
-thoughts_summarize_language?: string
 // summary_language sets the output language for summary blocks. When
 // empty (the default), no language hint is given to the model. When set
 // (e.g., "zh", "en"), the summary block prompt instructs the model to

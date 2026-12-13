@@ -15,11 +15,11 @@ func TestGetHandoffGeneratorSelection(t *testing.T) {
 	var names []string
 	get := func(name string) (generators.Generator, error) {
 		names = append(names, name)
-		return &mockSummarizerGenerator{}, nil
+		return requestEventGenerator{}, nil
 	}
 	defaultGen := func() (generators.Generator, error) {
 		names = append(names, "default")
-		return &mockSummarizerGenerator{}, nil
+		return requestEventGenerator{}, nil
 	}
 
 	t.Run("HandoffModelConfigured", func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestGetHandoffGeneratorErrorNamesSelection(t *testing.T) {
 		return nil, resolveErr
 	}
 	defaultGen := func() (generators.Generator, error) {
-		return &mockSummarizerGenerator{}, nil
+		return requestEventGenerator{}, nil
 	}
 
 	_, err := m.GetHandoffGenerator(flags.HandoffModel("bad"), "", defaultGen, get)()
@@ -133,7 +133,7 @@ func TestGetHandoffGenerators(t *testing.T) {
 	m := new(Module)
 
 	fn := m.GetHandoffGenerators(func() (generators.Generator, error) {
-		return &mockSummarizerGenerator{}, nil
+		return requestEventGenerator{}, nil
 	})
 	gens, err := fn()
 	if err != nil {
@@ -148,39 +148,5 @@ func TestGetHandoffGenerators(t *testing.T) {
 	})
 	if _, err := fn(); err == nil {
 		t.Fatal("expected error propagation from the handoff generator")
-	}
-}
-
-func TestGetDefaultSummarizerUsesHandoffGenerator(t *testing.T) {
-	m := new(Module)
-	called := false
-	getHandoff := func() (generators.Generator, error) {
-		called = true
-		return &mockSummarizerGenerator{}, nil
-	}
-
-	fn := m.GetDefaultSummarizer(getHandoff, true, "")
-	s, err := fn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !called {
-		t.Fatal("expected the handoff generator to be used")
-	}
-	if s == nil {
-		t.Fatal("expected a Summarizer")
-	}
-
-	called = false
-	fn = m.GetDefaultSummarizer(getHandoff, false, "")
-	s, err = fn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if called {
-		t.Fatal("disabled summarization must not resolve a generator")
-	}
-	if s != nil {
-		t.Fatal("disabled summarization must return nil")
 	}
 }

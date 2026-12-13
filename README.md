@@ -95,7 +95,7 @@ The fixed-prompt words take no argument and may be combined with `chat` in any o
 |------|-------------|
 | `-model <name>` | Model used for generation |
 | `-model-redirect <src>:<dst>` | Redirect a model name to another model name, overriding a `model_redirects` rule or a generator's `redirect` for the same source. The source need not be a configured generator. The argument splits at its last colon, so a source may carry one, as `ollama:<model>` does. Repeat the flag to add rules |
-| `-fast-model <name>` | Model used for summarization and lightweight tasks |
+| `-fast-model <name>` | Model used as the handoff fallback and for lightweight tasks |
 | `-handoff-model <name>` | Model used for handoff. Falls back to the fast model, then the default model |
 | `-decision-model <name>` | Model that judges the session task: whether it is a programming task and whether it is read-only |
 | `-review-model <name>` | Model that a goal review loop runs on. Repeat the flag to list several; they run in rotation |
@@ -113,9 +113,7 @@ A model name is one of: a generator name or alias from your configuration, a var
 | Flag | Description |
 |------|-------------|
 | `-thoughts` / `-no-thoughts` | Show or hide model reasoning thoughts |
-| `-summarize-thoughts` / `-st` | Replace accumulated reasoning thoughts with periodic summaries |
 | `-summary-language <lang>` | Language of summary block items, for example `zh` or `en` |
-| `-thoughts-summarize-language <lang>` | Language of thought summaries |
 | `-tui` | Force the terminal UI |
 | `-cli` | Use the plain command-line output and disable the terminal UI |
 | `-help`, `--help`, `-h` | Print the available flags |
@@ -289,7 +287,6 @@ effort: "high"
 apply: true
 shell: false
 thoughts: true
-summarize_thoughts: false
 summary_language: "zh"
 log_level: "info"
 no_memory: false

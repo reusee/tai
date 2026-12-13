@@ -8,20 +8,19 @@ const TheoryOfLoopEvents = `
 Run is the loop's single tree iterator: every notable occurrence during
 a generation run — attempt lifecycle, the generator spec of each
 attempt, retry decisions, handoffs, synthesized completion summaries,
-attempt finish reasons, per-attempt token usage, periodic thought
-summaries, generator-level API errors, component-triggered
-continuations, idle-handler input, and the context-assembly
-diagnostics replayed at startup — is recorded as a node in the session
-tree, and then the FULL tree is yielded to the consumer
-(iter.Seq2[*tree.Tree, error]). The finish reason and the reasoning
-thoughts are the model's output, so they join the session's messages
-as message-category nodes of types finish and thoughts; the rest are
-the loop's own bookkeeping, recorded as event nodes (event-subtype
-types, program author). There is no separate event stream: the
-events mechanism is fully merged into the tree, so the display
-front-end renders — and projects — the same tree the pipeline writes,
-never a separately maintained copy. Occurrences are recorded and
-yielded the moment their facts are known — an attempt node precedes
+attempt finish reasons, per-attempt token usage, generator-level API
+errors, component-triggered continuations, idle-handler input, and the
+context-assembly diagnostics replayed at startup — is recorded as a
+node in the session tree, and then the FULL tree is yielded to the
+consumer (iter.Seq2[*tree.Tree, error]). The finish reason and the
+reasoning thoughts are the model's output, so they join the session's
+messages as message-category nodes of types finish and thoughts; the
+rest are the loop's own bookkeeping, recorded as event nodes
+(event-subtype types, program author). There is no separate event
+stream: the events mechanism is fully merged into the tree, so the
+display front-end renders — and projects — the same tree the pipeline
+writes, never a separately maintained copy. Occurrences are recorded
+and yielded the moment their facts are known — an attempt node precedes
 its work, a handoff-start node precedes the handoff request, and a
 truncation node fires when truncation is detected, before the handoff
 summary is requested — so a live consumer sees what is happening as it
@@ -40,19 +39,19 @@ position attributes every occurrence to its attempt and, through it,
 to its goal loop; no attempt or loop number is stamped onto the node.
 The loop's event nodes carry an event-subtype type — one of the event
 subtypes (generator, usage, truncated, retry, handoff-start, handoff,
-synthesized-summary, thought-summary, api_error, continue, idle,
-run-error, context) — and the goal runner writes goal verdicts as
-tree.TypeGoal structure nodes, while the node name carries the subtype
-as a prefix, made unique by AutoName, so typed event nodes carry
-their kind in their names. The node content is the human-readable
-description; multi-line content (handoff summaries) collapses by
-default in the display front-end's Tree tab. Change blocks and their
-results are block nodes, not event nodes; api_error is the loop's own
-record of the generator's API-level failures, and the finish and
-thoughts nodes are the loop's record of the attempt's model output.
-Event nodes are program bookkeeping: every model-facing outline
-excludes them by category (treeOutlinePart, handoffOutlinePart), so
-the model never sees the loop's own bookkeeping.
+synthesized-summary, api_error, continue, idle, run-error, context) —
+and the goal runner writes goal verdicts as tree.TypeGoal structure
+nodes, while the node name carries the subtype as a prefix, made
+unique by AutoName, so typed event nodes carry their kind in their
+names. The node content is the human-readable description; multi-line
+content (handoff summaries) collapses by default in the display
+front-end's Tree tab. Change blocks and their results are block nodes,
+not event nodes; api_error is the loop's own record of the
+generator's API-level failures, and the finish and thoughts nodes are
+the loop's record of the attempt's model output. Event nodes are
+program bookkeeping: every model-facing outline excludes them by
+category (treeOutlinePart, handoffOutlinePart), so the model never sees
+the loop's own bookkeeping.
 
 The attempt is the loop's bookkeeping unit: one pass through the
 phase chain, and one attempt structure node in the tree — the
@@ -93,11 +92,8 @@ thoughts message node for the reasoning trace and one model node for
 the body text, so the tree carries every attempt's already-generated
 content, not only the successful ones.
 
-Thought summaries join the same tree: the ThoughtsSummarize state
-layer forwards through an emitter installed by Module.Run, which
-writes a thought-summary event node and yields the tree. Goal
-progress joins from the outside: RunGoal records verdicts and failure
-notes as tree.TypeGoal structure nodes under the tree root and
+Goal progress joins from the outside: RunGoal records verdicts and
+failure notes as tree.TypeGoal structure nodes under the tree root and
 forwards the tree through GoalTreeObserver (see TheoryOfGoalMode).
 Context-assembly diagnostics join at startup: Module.Run drains the
 per-scope gotools.TreeEventSink before the first attempt and replays
@@ -111,12 +107,10 @@ bookkeeping — result filling, session bookkeeping, EndSession — must
 still complete, so event nodes are still written while further yields
 are dropped. runGeneration executes inside Run's iterator body and
 emits through the same guarded yield, so there is exactly one channel:
-the run's own iterator. Thought summaries are produced synchronously
-inside phase execution on the loop's goroutine, so their reentrant
-yield is safe. Functions that produce values rather than occurrences
-— ProcessComponents, the Handoff option, the attempt callbacks — keep
-their signatures: they are steps of the loop, not streams, and the
-loop records their outcomes as event nodes.
+the run's own iterator. Functions that produce values rather than
+occurrences — ProcessComponents, the Handoff option, the attempt
+callbacks — keep their signatures: they are steps of the loop, not
+streams, and the loop records their outcomes as event nodes.
 
 The recorder persists the session's tree operation stream
 (records.TheoryOfInteractionRecording), not a parallel event stream:

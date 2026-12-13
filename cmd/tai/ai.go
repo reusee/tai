@@ -32,10 +32,7 @@ prompts teach both the memory-item and memory-delete elements.
 The buf Output layer uses showThoughts=false so model reasoning (Thought parts)
 is excluded from the buffer used for memory block parsing. Thoughts may contain
 illustrative block markers that would interfere with memory block extraction.
-The terminal Output (os.Stdout) shows reasoning content on screen unless
--summarize-thoughts is enabled, in which case the stdout layer suppresses raw
-thoughts and periodic summaries replace them (see the Thought Summarization
-paragraph below).
+The terminal Output (os.Stdout) shows reasoning content on screen.
 
 Shell Blocks and Interactive Input:
 Shell blocks allow the model to execute shell commands and receive the output
@@ -112,10 +109,6 @@ places the current time at the end of the system prompt (see
 AISystemPrompt) and the memory profile at the end of the system prompt
 sections (see TheoryOfAIComponents). See TheoryOfPrefixCaching in
 generators/state_func_map.go.
-
-Thought Summarization:
-The -summarize-thoughts flag wires pipeline.NewThoughtsSummarize around the
-output layers (see pipeline.TheoryOfThoughtsSummarize).
 `
 
 var AICommand = apps.New("ai",
@@ -133,8 +126,6 @@ var AICommand = apps.New("ai",
 		noMemory NoMemory,
 		loopRun pipeline.Run,
 		httpClient nets.HTTPClient,
-		getDefaultSummarizer pipeline.GetDefaultSummarizer,
-		summarizeThoughts flags.SummarizeThoughts,
 	) apps.MainErr {
 		ctx := context.Background()
 
@@ -162,17 +153,9 @@ var AICommand = apps.New("ai",
 		)
 		buf := new(strings.Builder)
 
-		outputShowThoughts := !bool(summarizeThoughts)
-		baseState = generators.NewOutput(baseState, os.Stdout, outputShowThoughts).WithTools(false)
+		baseState = generators.NewOutput(baseState, os.Stdout, true).WithTools(false)
 
 		baseState = generators.NewOutput(baseState, buf, false).WithTools(false)
-		if bool(summarizeThoughts) {
-			summarizer, err := getDefaultSummarizer()
-			if err != nil {
-				return err
-			}
-			baseState = pipeline.NewThoughtsSummarize(ctx, baseState, summarizer, os.Stdout)
-		}
 
 		prevBufLen := 0
 

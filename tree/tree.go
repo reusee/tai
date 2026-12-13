@@ -62,8 +62,8 @@ tree theory: writes and transforms on immutable path-copying trees.
   (system, user, model, finish, thoughts, done, abort — finish and thoughts
   carry the model output's finish reason and reasoning trace), event (one
   subtype per recorded occurrence: generator, usage, truncated, retry,
-  handoff-start, handoff, synthesized-summary, thought-summary, continue,
-  idle, run-error, context, api_error), block (block-result, summary, and
+  handoff-start, handoff, synthesized-summary, continue, idle, run-error,
+  context, api_error), block (block-result, summary, and
   the block kinds: a block node's type is BlockType(kind), so a shell block
   is block::shell, and a kind the program has never seen forms
   block::<kind> dynamically), decision (task — one session's task decision,
@@ -141,7 +141,6 @@ const (
 	TypeHandoff      Type = "event::handoff"
 
 	TypeSynthesizedSummary Type = "event::synthesized-summary"
-	TypeThoughtSummary     Type = "event::thought-summary"
 
 	TypeContinue Type = "event::continue"
 	TypeIdle     Type = "event::idle"

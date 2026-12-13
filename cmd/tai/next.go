@@ -124,8 +124,6 @@ var NextCommand = apps.New("next",
 		buildChat pipeline.BuildChat,
 		flagThoughts flags.Thoughts,
 		loopRun pipeline.Run,
-		getDefaultSummarizer pipeline.GetDefaultSummarizer,
-		summarizeThoughts flags.SummarizeThoughts,
 	) apps.MainErr {
 		ctx := context.Background()
 
@@ -149,17 +147,7 @@ var NextCommand = apps.New("next",
 		if flagThoughts.Value != nil {
 			showThoughts = *flagThoughts.Value
 		}
-
-		if showThoughts && bool(summarizeThoughts) {
-			summarizer, err := getDefaultSummarizer()
-			if err != nil {
-				return err
-			}
-			state = generators.NewOutput(state, os.Stdout, false)
-			state = pipeline.NewThoughtsSummarize(ctx, state, summarizer, os.Stdout)
-		} else {
-			state = generators.NewOutput(state, os.Stdout, showThoughts)
-		}
+		state = generators.NewOutput(state, os.Stdout, showThoughts)
 
 		// Run the unified generation loop with no components and no
 		// change-block handler: next is a text-output command, so

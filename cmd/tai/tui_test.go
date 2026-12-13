@@ -751,11 +751,9 @@ func TestTUICaptureContentSuppressesThoughtsWhenNotShown(t *testing.T) {
 	}
 }
 
-func TestTuiShowThoughtsNotSuppressedBySummarizeThoughts(t *testing.T) {
-	// The TUI's raw-thought display is governed by -no-thoughts alone:
-	// -summarize-thoughts adds periodic summaries in the Events tab but
-	// never blanks the Output tab's raw thought stream. The helper takes
-	// only flags.Thoughts, so -st cannot affect it. See TheoryOfTUI.
+func TestTuiShowThoughts(t *testing.T) {
+	// The TUI's raw-thought display is governed by -no-thoughts alone.
+	// See TheoryOfTUI.
 	if !tuiShowThoughts(flags.Thoughts{}) {
 		t.Fatal("raw thoughts must display by default")
 	}

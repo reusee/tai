@@ -454,14 +454,12 @@ func (Module) GenerateWithResultWithStats(
 	systemPrompt SystemPrompt,
 	logger logs.Logger,
 	getDefaultGenerator generators.GetDefaultGenerator,
-	getDefaultSummarizer GetDefaultSummarizer,
 	getHandoffGenerator GetHandoffGenerator,
 	buildGenerate generators.BuildGenerate,
 	maxInitTokens flags.MaxInitTokens,
 	buildChangeBlockHandler changes.BuildChangeBlockHandler,
 	patterns Patterns,
 	flagThoughts flags.Thoughts,
-	summarizeThoughts flags.SummarizeThoughts,
 	httpClient nets.HTTPClient,
 	flagChats flags.Chats,
 	debug Debug,
@@ -667,17 +665,7 @@ func (Module) GenerateWithResultWithStats(
 		if flagThoughts.Value != nil {
 			showThoughts = *flagThoughts.Value
 		}
-
-		if showThoughts && bool(summarizeThoughts) {
-			summarizer, err := getDefaultSummarizer()
-			if err != nil {
-				return Result{}, nil, err
-			}
-			state = generators.NewOutput(state, output, false)
-			state = NewThoughtsSummarize(ctx, state, summarizer, output)
-		} else {
-			state = generators.NewOutput(state, output, showThoughts)
-		}
+		state = generators.NewOutput(state, output, showThoughts)
 
 		var attemptStats []AttemptStat
 		defer func() {

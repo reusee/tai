@@ -262,28 +262,6 @@ func TestDescribeGenerator(t *testing.T) {
 	}
 }
 
-// eventSummaryGenerator is a minimal generators.Generator whose Generate
-// returns a fixed summary block, so NewSummarizer can be exercised
-// without a real model. See TestRunThoughtSummaryNode.
-type eventSummaryGenerator struct{}
-
-func (eventSummaryGenerator) Spec() generators.Spec {
-	return generators.Spec{}
-}
-
-func (eventSummaryGenerator) CountTokens(text string) (int, error) {
-	return 0, nil
-}
-
-func (eventSummaryGenerator) Generate(ctx context.Context, state generators.State, options *generators.GenerateOptions) (generators.State, error) {
-	return state.AppendContent(&generators.Content{
-		Role: generators.RoleModel,
-		Parts: []generators.Part{
-			generators.Text("《齉爩 summary\n- condensed\n齉爩\n"),
-		},
-	})
-}
-
 // TestRunFinishNodeContent verifies that each generation attempt's finish
 // reason is recorded as a finish message node — the finish reason is the
 // model output's completion signal — emitted immediately after the
@@ -335,70 +313,6 @@ func TestRunFinishNodeContent(t *testing.T) {
 		}
 		if got := finishNode.Content; got != "finish: stop" {
 			t.Fatalf("unexpected finish node: %q", got)
-		}
-	})
-}
-
-// TestRunThoughtSummaryNode verifies that a thought summary produced by
-// the ThoughtsSummarize state layer during generation joins the session
-// tree as a thought-summary event node: Module.Run installs the layer's
-// emitter, so the summary is recorded in the run's own tree. See
-// TheoryOfLoopEvents and TheoryOfThoughtsSummarize.
-func TestRunThoughtSummaryNode(t *testing.T) {
-	withRun(t, func(run Run) {
-		summarizer := NewSummarizer(eventSummaryGenerator{})
-		initial := NewThoughtsSummarize(
-			context.Background(),
-			generators.NewPrompts("", nil),
-			summarizer,
-			&strings.Builder{},
-		)
-		opts := RunOptions{
-			InitialState: initial,
-			Components:   nil,
-			PhaseBuilder: func(g generators.Generator) generators.Phase {
-				return func(ctx context.Context, state generators.State) (generators.Phase, generators.State, error) {
-					// A mixed content (thought plus answer text) flushes
-					// the accumulated thoughts immediately, producing one
-					// summary during phase execution.
-					newState, err := state.AppendContent(&generators.Content{
-						Role: generators.RoleModel,
-						Parts: []generators.Part{
-							generators.Thought("long reasoning\n"),
-							generators.Text("answer\n"),
-						},
-					})
-					if err != nil {
-						return nil, state, err
-					}
-					return nil, newState, nil
-				}
-			},
-		}
-
-		var result Result
-		var lastTree *tree.Tree
-		var terminalErr error
-		for tr, err := range run(context.Background(), opts, &result) {
-			if err != nil {
-				terminalErr = err
-			}
-			lastTree = tr
-		}
-		if terminalErr != nil {
-			t.Fatalf("unexpected terminal error: %v", terminalErr)
-		}
-		var summaryNode *tree.Node
-		for _, n := range lastTree.Filter(func(n *tree.Node) bool { return n.Type.Prefix() == "event" }) {
-			if strings.HasPrefix(n.Name, "thought-summary") {
-				summaryNode = n
-			}
-		}
-		if summaryNode == nil {
-			t.Fatal("expected a thought-summary event node")
-		}
-		if !strings.Contains(summaryNode.Content, "- condensed") {
-			t.Fatalf("unexpected thought summary node: %q", summaryNode.Content)
 		}
 	})
 }
