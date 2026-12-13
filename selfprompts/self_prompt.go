@@ -465,14 +465,23 @@ func save(dir pathutil.TaiDir, entries Entries) error {
 	return os.WriteFile(selfPromptFilePath(dir), content, 0o644)
 }
 
-// decode reads the JSON map. An empty file is an empty map.
+// decode reads the JSON map. An empty file is an empty map. A second JSON
+// value or any other trailing non-whitespace data makes the file malformed.
 func decode(r io.Reader) (Entries, error) {
+	decoder := json.NewDecoder(r)
 	var entries Entries
-	if err := json.NewDecoder(r).Decode(&entries); err != nil {
+	if err := decoder.Decode(&entries); err != nil {
 		if errors.Is(err, io.EOF) {
 			return Entries{}, nil
 		}
 		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("self-prompt file contains multiple JSON values")
 	}
 	if entries == nil {
 		entries = Entries{}

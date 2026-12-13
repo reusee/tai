@@ -62,6 +62,10 @@ func MakeFunc(name string, fn any) (*Function, error) {
 			pType := fnType.In(i)
 			val, ok := args[pName]
 			if !ok {
+				if pType.Kind() == reflect.Pointer {
+					inVals[i] = reflect.Zero(pType)
+					continue
+				}
 				return nil, fmt.Errorf("missing argument: %s", pName)
 			}
 			converted, err := convertMapValue(val, pType)
@@ -70,7 +74,12 @@ func MakeFunc(name string, fn any) (*Function, error) {
 			}
 			inVals[i] = converted
 		}
-		outVals := fnVal.Call(inVals)
+		var outVals []reflect.Value
+		if fnType.IsVariadic() {
+			outVals = fnVal.CallSlice(inVals)
+		} else {
+			outVals = fnVal.Call(inVals)
+		}
 		resultMap := make(map[string]any)
 		resultIdx := 0
 		for i, outVal := range outVals {

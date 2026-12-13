@@ -1,6 +1,7 @@
 package nets
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"sync"
@@ -17,6 +18,9 @@ type ProxyAddr string
 var _ flags.Flag = ProxyAddr("")
 
 func (p ProxyAddr) Handle(key string, args []string) (newDef any, remainArgs []string, err error) {
+	if len(args) == 0 {
+		return nil, nil, fmt.Errorf("expecting string argument, got empty")
+	}
 	ret := ProxyAddr(args[0])
 	return &ret, args[1:], nil
 }
@@ -95,7 +99,11 @@ func (Module) GetProxyDialer(
 			if err != nil {
 				return nil, err
 			}
-			return proxyDialer.(Dialer), nil
+			dialer, ok := proxyDialer.(Dialer)
+			if !ok {
+				return nil, fmt.Errorf("proxy scheme %q does not support context-aware dialing", u.Scheme)
+			}
+			return dialer, nil
 		}
 		return direct, nil
 	})

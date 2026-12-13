@@ -25,10 +25,7 @@ func (Module) Logger(
 	isSystemdService := false
 	cgroupPath, err := getCgroupPath()
 	if err == nil {
-		isSystemdService = strings.HasSuffix(
-			path.Dir(cgroupPath),
-			".service",
-		)
+		isSystemdService = isSystemdServiceCgroup(cgroupPath)
 	}
 
 	// local
@@ -89,12 +86,39 @@ func getCgroupPath() (string, error) {
 	return parseCgroupPath(string(content)), nil
 }
 
+// parseCgroupPath selects the unified cgroup v2 path when present. On
+// hybrid or v1 systems, the systemd controller path is more relevant than
+// an unrelated controller; otherwise the first valid record is used.
 func parseCgroupPath(content string) string {
+	var firstPath, systemdPath string
 	for _, line := range strings.Split(content, "\n") {
 		parts := strings.SplitN(line, ":", 3)
-		if len(parts) == 3 {
+		if len(parts) != 3 {
+			continue
+		}
+		if parts[0] == "0" && parts[1] == "" {
 			return parts[2]
 		}
+		if firstPath == "" {
+			firstPath = parts[2]
+		}
+		if parts[1] == "name=systemd" {
+			systemdPath = parts[2]
+		}
 	}
-	return ""
+	if systemdPath != "" {
+		return systemdPath
+	}
+	return firstPath
+}
+
+// isSystemdServiceCgroup reports whether cgroupPath names a systemd
+// service or one of its descendants.
+func isSystemdServiceCgroup(cgroupPath string) bool {
+	for dir := cgroupPath; dir != "" && dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if strings.HasSuffix(dir, ".service") {
+			return true
+		}
+	}
+	return false
 }

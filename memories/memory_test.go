@@ -126,6 +126,11 @@ func TestParsePseudoCallItems(t *testing.T) {
 			expected: []string{"user likes Go"},
 		},
 		{
+			name:     "array terminator inside quotes",
+			text:     `update_user_profile(items=["user writes ]) in examples", 'user uses [Linux]'])`,
+			expected: []string{"user writes ]) in examples", "user uses [Linux]"},
+		},
+		{
 			name:     "no pseudo-call",
 			text:     "regular text without any pseudo-call",
 			expected: nil,
@@ -182,6 +187,11 @@ func TestParsePseudoCallDeletes(t *testing.T) {
 			name:     "without items keyword",
 			text:     `delete_user_profile(["stale item"])`,
 			expected: []string{"stale item"},
+		},
+		{
+			name:     "array terminator inside quotes",
+			text:     `delete_user_profile(items=["remove ]) marker", 'drop [ stale ]'])`,
+			expected: []string{"remove ]) marker", "drop [ stale ]"},
 		},
 		{
 			name:     "update call is not a delete call",

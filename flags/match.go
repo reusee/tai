@@ -3,6 +3,7 @@ package flags
 import (
 	"fmt"
 	"maps"
+	"regexp"
 
 	"cuelang.org/go/cue"
 
@@ -35,6 +36,9 @@ func (m Match) Handle(key string, args []string) (newDef any, remainArgs []strin
 	if len(args) == 0 {
 		return nil, nil, fmt.Errorf("expecting string argument, got empty")
 	}
+	if _, err := regexp.Compile(args[0]); err != nil {
+		return nil, nil, fmt.Errorf("invalid match pattern %q: %w", args[0], err)
+	}
 	// Copy the existing map to preserve scope immutability.
 	ret := make(Match, len(m)+1)
 	maps.Copy(ret, m)
@@ -55,6 +59,9 @@ func (m Match) HandleConfig(path string, values []*cue.Value) (any, error) {
 			if err := v.Decode(&s); err != nil {
 				return nil, err
 			}
+			if _, err := regexp.Compile(s); err != nil {
+				return nil, fmt.Errorf("invalid match pattern %q: %w", s, err)
+			}
 			ret[s] = true
 		} else {
 			var patterns []string
@@ -62,6 +69,9 @@ func (m Match) HandleConfig(path string, values []*cue.Value) (any, error) {
 				return nil, err
 			}
 			for _, p := range patterns {
+				if _, err := regexp.Compile(p); err != nil {
+					return nil, fmt.Errorf("invalid match pattern %q: %w", p, err)
+				}
 				ret[p] = true
 			}
 		}

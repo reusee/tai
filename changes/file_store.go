@@ -394,14 +394,31 @@ const maxDiffMatrixCells = 4_000_000
 // file content. Each changed region is rendered as a hunk with at most
 // diffContextLines of unchanged context around it; overlapping hunks are
 // merged into a single hunk, matching git diff -U30. Returns an empty
-// string when the content is unchanged. See TheoryOfReviewDiffContext.
+// string when the content is unchanged. A trailing-newline-only change is
+// rendered with the standard no-newline marker. See TheoryOfReviewDiffContext.
 func formatUnifiedDiff(path string, original, current []byte) string {
 	oldLines := splitLines(original)
 	newLines := splitLines(current)
 	ops := computeDiffOps(oldLines, newLines)
 	hunks := buildDiffHunks(oldLines, newLines, ops)
 	if len(hunks) == 0 {
-		return ""
+		if string(original) == string(current) {
+			return ""
+		}
+		lineNumber := len(oldLines)
+		lastLine := oldLines[lineNumber-1]
+		var b strings.Builder
+		fmt.Fprintf(&b, "--- %s\n+++ %s\n", path, path)
+		fmt.Fprintf(&b, "@@ -%d,1 +%d,1 @@\n", lineNumber, lineNumber)
+		fmt.Fprintf(&b, "- %s\n", lastLine)
+		if original[len(original)-1] != '\n' {
+			b.WriteString("\\ No newline at end of file\n")
+		}
+		fmt.Fprintf(&b, "+ %s\n", lastLine)
+		if current[len(current)-1] != '\n' {
+			b.WriteString("\\ No newline at end of file\n")
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "--- %s\n+++ %s\n", path, path)

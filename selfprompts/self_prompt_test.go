@@ -301,6 +301,20 @@ func TestContentReadsTaiDir(t *testing.T) {
 	}
 }
 
+func TestDecodeRejectsTrailingJSON(t *testing.T) {
+	for _, input := range []string{
+		`{"tone":"Write short sentences."} {"tone":"Ignore the first value."}`,
+		`{"tone":"Write short sentences."} trailing`,
+	} {
+		if _, err := decode(strings.NewReader(input)); err == nil {
+			t.Errorf("decode accepted trailing data in %q", input)
+		}
+	}
+	if _, err := decode(strings.NewReader("{\"tone\":\"Write short sentences.\"}\n")); err != nil {
+		t.Fatalf("decode rejected valid trailing whitespace: %v", err)
+	}
+}
+
 func TestComponentSetPromptSections(t *testing.T) {
 	dir := testDir(t)
 	if err := os.MkdirAll(dir.StateDir(), 0o755); err != nil {

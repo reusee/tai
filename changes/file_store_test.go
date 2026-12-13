@@ -1147,6 +1147,25 @@ func TestFormatUnifiedDiffNoChanges(t *testing.T) {
 	}
 }
 
+func TestFormatUnifiedDiffTrailingNewlineChange(t *testing.T) {
+	withoutNewline := []byte("line")
+	withNewline := []byte("line\n")
+	for _, tc := range []struct {
+		name     string
+		original []byte
+		current  []byte
+	}{
+		{name: "added", original: withoutNewline, current: withNewline},
+		{name: "removed", original: withNewline, current: withoutNewline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if diff := formatUnifiedDiff("test.txt", tc.original, tc.current); diff == "" {
+				t.Fatal("a trailing-newline-only change produced no diff")
+			}
+		})
+	}
+}
+
 func TestFormatUnifiedDiffEmptySideStartsAtZero(t *testing.T) {
 	t.Run("creation", func(t *testing.T) {
 		diff := formatUnifiedDiff("test.txt", nil, []byte("first\n"))

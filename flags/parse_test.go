@@ -200,6 +200,13 @@ func TestParseMatchWithAlias(t *testing.T) {
 	}
 }
 
+func TestParseRejectsInvalidMatchPattern(t *testing.T) {
+	_, err := Parse(dscope.New(Module{}), []string{"-match", "["})
+	if err == nil {
+		t.Fatal("an invalid match regular expression must return a parse error")
+	}
+}
+
 func TestParseModelName(t *testing.T) {
 	scope := dscope.New(Module{})
 	result, err := Parse(scope, []string{"-model", "gpt-4"})

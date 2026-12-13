@@ -116,11 +116,56 @@ func TestMakeFunc(t *testing.T) {
 		t.Errorf("unexpected result: %v", res)
 	}
 
-	// missing arg
-	_, err = f.Func(map[string]any{})
+	// missing required arg
+	f, err = MakeFunc("add", add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Func(map[string]any{"arg0": 1})
 	if err == nil || !strings.Contains(err.Error(), "missing argument") {
 		t.Errorf("expected missing argument error, got %v", err)
 	}
+}
+
+func TestMakeFuncOptionalAndVariadicCalls(t *testing.T) {
+	t.Run("omitted pointer argument", func(t *testing.T) {
+		f, err := MakeFunc("isNil", func(v *int) bool { return v == nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.Func(map[string]any{})
+		if err != nil {
+			t.Fatalf("omitted optional pointer argument failed: %v", err)
+		}
+		if got["result0"] != true {
+			t.Fatalf("got %v, want a nil pointer argument", got)
+		}
+	})
+
+	t.Run("variadic argument", func(t *testing.T) {
+		f, err := MakeFunc("sum", func(values ...int) int {
+			total := 0
+			for _, value := range values {
+				total += value
+			}
+			return total
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Fatalf("variadic call panicked: %v", recovered)
+			}
+		}()
+		got, err := f.Func(map[string]any{"arg0": []int{1, 2, 3}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got["result0"] != 6 {
+			t.Fatalf("got %v, want result0=6", got)
+		}
+	})
 }
 
 func TestMakeFuncPassesNilPointer(t *testing.T) {

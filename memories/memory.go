@@ -374,9 +374,9 @@ func mergeMemoryItems(currentItems []string, update memoryUpdate) []string {
 	return ret
 }
 
-var pseudoCallRegex = regexp.MustCompile(`update_user_profile\s*\(\s*(?:items\s*[=:])?\s*(\[[\s\S]*?\])\s*\)`)
+var pseudoCallRegex = regexp.MustCompile(`update_user_profile\s*\(\s*(?:items\s*[=:])?\s*(\[(?:"[^"]*"|'[^']*'|[^\[\]"'])*\])\s*\)`)
 
-var deletePseudoCallRegex = regexp.MustCompile(`delete_user_profile\s*\(\s*(?:items\s*[=:])?\s*(\[[\s\S]*?\])\s*\)`)
+var deletePseudoCallRegex = regexp.MustCompile(`delete_user_profile\s*\(\s*(?:items\s*[=:])?\s*(\[(?:"[^"]*"|'[^']*'|[^\[\]"'])*\])\s*\)`)
 
 var quotedItemRegex = regexp.MustCompile(`"([^"]*)"|'([^']*)'`)
 
