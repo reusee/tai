@@ -53,6 +53,20 @@ func TestParseSingleChat(t *testing.T) {
 	}
 }
 
+func TestParseHelpSpellingAsChatValue(t *testing.T) {
+	for _, value := range []string{"-help", "--help", "-h"} {
+		scope := dscope.New(Module{})
+		result, err := Parse(scope, []string{"chat", value})
+		if err != nil {
+			t.Fatalf("chat value %q was treated as a help flag: %v", value, err)
+		}
+		chats := result.Get[Chats]()
+		if len(chats) != 1 || chats[0] != value {
+			t.Fatalf("expected chat value %q, got %v", value, chats)
+		}
+	}
+}
+
 // TestParseMultipleChatsAccumulate verifies that repeated chat flags
 // accumulate values rather than overwriting the previous one.
 func TestParseMultipleChatsAccumulate(t *testing.T) {

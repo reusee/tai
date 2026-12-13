@@ -22,8 +22,8 @@ value from the live scope, enabling accumulating flags to observe values
 produced by earlier iterations within the same parse pass. A flag's Handle
 method receives the matched key so flags with multiple keys can distinguish
 invocations, and transforms remaining args into a new def passed directly to
-scope.Fork. Help keys (-help, --help, -h) are checked before the main parse
-loop.
+scope.Fork. Help keys (-help, --help, -h) are recognized in flag position
+during the main parse loop; a flag value that spells a help key remains data.
 `
 
 // ErrHelp is returned by Parse when a help flag (-help, --help, or -h) is
@@ -76,17 +76,11 @@ func Parse(scope dscope.Scope, args []string) (dscope.Scope, error) {
 		flagDescriptions[k] = "Show available flags and their descriptions"
 	}
 
-	// Check for help before the main parse loop. When a help key is found,
-	// return a HelpError carrying the formatted usage string so the caller
-	// can display it without re-scanning the scope.
-	for _, arg := range args {
-		if helpKeys[arg] {
-			return scope, &HelpError{Usage: FormatUsage(flagDescriptions)}
-		}
-	}
-
 	for len(args) > 0 {
 		key := args[0]
+		if helpKeys[key] {
+			return scope, &HelpError{Usage: FormatUsage(flagDescriptions)}
+		}
 		t, ok := flagTypes[key]
 		if !ok {
 			return dscope.Scope{}, fmt.Errorf("unknown flag: %s\n\n%s", key, FormatUsage(flagDescriptions))

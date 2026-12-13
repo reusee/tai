@@ -1294,6 +1294,17 @@ func TestDarkerOrLighterStyle(t *testing.T) {
 	}
 }
 
+func TestDarkerOrLighterStyleClampsChannels(t *testing.T) {
+	style := vt.BaseStyle.WithFg(HexColor(0x000000)).WithBg(HexColor(0xffffff))
+	got := DarkerOrLighterStyle(style, 300)
+	if r, g, b := got.Fg().RGB(); r != 255 || g != 255 || b != 255 {
+		t.Fatalf("expected foreground channels to clamp at 255, got %#x %#x %#x", r, g, b)
+	}
+	if r, g, b := got.Bg().RGB(); r != 0 || g != 0 || b != 0 {
+		t.Fatalf("expected background channels to clamp at 0, got %#x %#x %#x", r, g, b)
+	}
+}
+
 func TestUnderlineColorSpec(t *testing.T) {
 	screen := newFakeScreen(80, 25)
 	Render(Text("u", Underline(true), UnderlineColor(HexColor(0xff0000))), screen)

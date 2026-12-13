@@ -127,6 +127,30 @@ func TestMakeFunc(t *testing.T) {
 	}
 }
 
+func TestMakeFuncJSONTags(t *testing.T) {
+	type params struct {
+		DisplayName string `json:"display_name,omitempty"`
+		Internal    string `json:"-"`
+	}
+	f, err := MakeFunc("display", func(p params) string { return p.DisplayName })
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := f.Decl.Params[0].Properties
+	if len(properties) != 1 || properties[0].Name != "display_name" {
+		t.Fatalf("declared properties do not follow JSON tags: %+v", properties)
+	}
+	result, err := f.Func(map[string]any{
+		"arg0": map[string]any{"display_name": "visible"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["result0"] != "visible" {
+		t.Fatalf("got %v, want result0=visible", result)
+	}
+}
+
 func TestMakeFuncOptionalAndVariadicCalls(t *testing.T) {
 	t.Run("omitted pointer argument", func(t *testing.T) {
 		f, err := MakeFunc("isNil", func(v *int) bool { return v == nil })
@@ -164,6 +188,29 @@ func TestMakeFuncOptionalAndVariadicCalls(t *testing.T) {
 		}
 		if got["result0"] != 6 {
 			t.Fatalf("got %v, want result0=6", got)
+		}
+	})
+
+	t.Run("omitted variadic argument", func(t *testing.T) {
+		f, err := MakeFunc("sum", func(values ...int) int {
+			total := 0
+			for _, value := range values {
+				total += value
+			}
+			return total
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.Decl.Params[0].Optional {
+			t.Fatal("a variadic parameter must be optional in the function declaration")
+		}
+		got, err := f.Func(map[string]any{})
+		if err != nil {
+			t.Fatalf("omitted variadic argument failed: %v", err)
+		}
+		if got["result0"] != 0 {
+			t.Fatalf("got %v, want result0=0", got)
 		}
 	})
 }

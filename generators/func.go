@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 )
 
 type Function struct {
@@ -31,6 +32,9 @@ func MakeFunc(name string, fn any) (*Function, error) {
 			paramVar = elemVar
 		} else {
 			paramVar = toVar(paramType, paramName)
+		}
+		if fnType.IsVariadic() && i == fnType.NumIn()-1 {
+			paramVar.Optional = true
 		}
 		params = append(params, paramVar)
 	}
@@ -62,7 +66,7 @@ func MakeFunc(name string, fn any) (*Function, error) {
 			pType := fnType.In(i)
 			val, ok := args[pName]
 			if !ok {
-				if pType.Kind() == reflect.Pointer {
+				if pType.Kind() == reflect.Pointer || fnType.IsVariadic() && i == len(paramNames)-1 {
 					inVals[i] = reflect.Zero(pType)
 					continue
 				}
@@ -132,7 +136,15 @@ func toVar(t reflect.Type, name string) Var {
 			if !field.IsExported() {
 				continue
 			}
-			fieldVar := toVar(field.Type, field.Name)
+			tag := field.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			fieldName, _, _ := strings.Cut(tag, ",")
+			if fieldName == "" {
+				fieldName = field.Name
+			}
+			fieldVar := toVar(field.Type, fieldName)
 			props = append(props, fieldVar)
 		}
 		v.Properties = props

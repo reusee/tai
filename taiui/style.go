@@ -128,9 +128,9 @@ func (StrikeThrough) spec() {}
 
 func towards128(x, n int32) int32 {
 	if x > 128 {
-		return x - n
+		return max(x-n, 0)
 	}
-	return x + n
+	return min(x+n, 255)
 }
 
 func withAttrOn(style Style, on bool, attr vt.Attr) Style {
