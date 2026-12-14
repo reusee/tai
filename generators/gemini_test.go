@@ -3,7 +3,6 @@ package generators
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,27 +80,6 @@ func (t *geminiMockTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}, nil
 }
 
-type immutableErrorAfterNState struct {
-	State
-	calls    int
-	maxCalls int
-}
-
-func (s *immutableErrorAfterNState) AppendContent(content *Content) (State, error) {
-	if s.calls >= s.maxCalls {
-		return s, errors.New("append content failed")
-	}
-	inner, err := s.State.AppendContent(content)
-	if err != nil {
-		return s, err
-	}
-	return &immutableErrorAfterNState{
-		State:    inner,
-		calls:    s.calls + 1,
-		maxCalls: s.maxCalls,
-	}, nil
-}
-
 func TestGeminiStreamingPreservesPartialState(t *testing.T) {
 	// Create mock SSE responses in Gemini format. Each data line is a
 	// GenerateContentResponse JSON object with a candidate containing text.
@@ -147,12 +125,12 @@ func TestGeminiStreamingPreservesPartialState(t *testing.T) {
 		{Role: RoleUser, Parts: []Part{Text("hi")}},
 	})
 
-	// immutableErrorAfterNState returns a new instance on each
-	// successful AppendContent, preserving State immutability.
-	// maxCalls=1 allows the first chunk's content to be appended;
-	// the second chunk's AppendContent fails. The first chunk's
-	// content is in newState when the error occurs.
-	failingState := &immutableErrorAfterNState{
+	// errorAfterNState returns a new instance on each successful
+	// AppendContent, preserving State immutability. maxCalls=1 allows
+	// the first chunk's content to be appended; the second chunk's
+	// AppendContent fails. The first chunk's content is in the returned
+	// state when the error occurs.
+	failingState := &errorAfterNState{
 		State:    baseState,
 		maxCalls: 1,
 	}
@@ -177,5 +155,8 @@ func TestGeminiStreamingPreservesPartialState(t *testing.T) {
 	retCount := CountContents(ret)
 	if retCount <= inputCount {
 		t.Fatalf("expected partial state to have more content than input (%d > %d)", retCount, inputCount)
+	}
+	if got := CountContents(failingState); got != inputCount {
+		t.Fatalf("Generate mutated the input state: %d contents, want %d", got, inputCount)
 	}
 }

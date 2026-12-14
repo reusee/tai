@@ -2,12 +2,15 @@ package blocks
 
 import (
 	"iter"
+	"slices"
 	"testing"
 
 	"github.com/reusee/tai/generators"
 )
 
-// mockState is a minimal State implementation for testing ParserState.
+// mockState is a minimal immutable State implementation for testing
+// ParserState. Each AppendContent returns a new instance, mirroring the
+// immutability that generators.TheoryOfStateImmutability requires.
 type mockState struct {
 	systemPrompt string
 	contents     []*generators.Content
@@ -24,8 +27,10 @@ func (m *mockState) Contents() iter.Seq[*generators.Content] {
 }
 
 func (m *mockState) AppendContent(content *generators.Content) (generators.State, error) {
-	m.contents = append(m.contents, content)
-	return m, nil
+	return &mockState{
+		systemPrompt: m.systemPrompt,
+		contents:     append(slices.Clone(m.contents), content),
+	}, nil
 }
 
 func (m *mockState) SystemPrompt() string {
@@ -42,6 +47,33 @@ func (m *mockState) Flush() (generators.State, error) {
 
 func (m *mockState) Unwrap() generators.State {
 	return nil
+}
+
+// TestMockStateAppendIsImmutable verifies that AppendContent returns a new
+// state and leaves the receiver unchanged, so a test using the mock sees
+// the same snapshot semantics as the production states. See
+// generators.TheoryOfStateImmutability.
+func TestMockStateAppendIsImmutable(t *testing.T) {
+	base := &mockState{systemPrompt: "system prompt"}
+	derived, err := base.AppendContent(&generators.Content{
+		Role:  generators.RoleModel,
+		Parts: []generators.Part{generators.Text("hello")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(s generators.State) (n int) {
+		for range s.Contents() {
+			n++
+		}
+		return n
+	}
+	if n := count(base); n != 0 {
+		t.Fatalf("AppendContent mutated the receiver: base holds %d contents", n)
+	}
+	if n := count(derived); n != 1 {
+		t.Fatalf("derived state holds %d contents, want 1", n)
+	}
 }
 
 func TestParserStateStreamParsing(t *testing.T) {

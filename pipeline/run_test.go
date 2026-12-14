@@ -2614,7 +2614,14 @@ func (s testObservingState) AppendContent(content *generators.Content) (generato
 	}
 	newUpstream, err := s.upstream.AppendContent(content)
 	if err != nil {
-		return nil, err
+		// Preserve the wrapper when the upstream returns a nil State with
+		// the error: a nil result would discard the observing state before
+		// the generation loop's retry gate can read it.
+		// See generators.TheoryOfStateImmutability.
+		if newUpstream == nil {
+			newUpstream = s.upstream
+		}
+		return testObservingState{upstream: newUpstream, onAppend: s.onAppend}, err
 	}
 	return testObservingState{upstream: newUpstream, onAppend: s.onAppend}, nil
 }
@@ -2634,7 +2641,14 @@ func (s testObservingState) SystemPrompt() string {
 func (s testObservingState) Flush() (generators.State, error) {
 	newUpstream, err := s.upstream.Flush()
 	if err != nil {
-		return nil, err
+		// Preserve the wrapper when the upstream returns a nil State with
+		// the error: a nil result would discard the observing state before
+		// the generation loop's retry gate can read it.
+		// See generators.TheoryOfStateImmutability.
+		if newUpstream == nil {
+			newUpstream = s.upstream
+		}
+		return testObservingState{upstream: newUpstream, onAppend: s.onAppend}, err
 	}
 	return testObservingState{upstream: newUpstream, onAppend: s.onAppend}, nil
 }

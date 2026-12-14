@@ -14,7 +14,7 @@ type Prompts struct {
 func NewPrompts(systemPrompt string, contents []*Content) Prompts {
 	return Prompts{
 		systemPrompt: systemPrompt,
-		contents:     contents,
+		contents:     slices.Clone(contents),
 	}
 }
 

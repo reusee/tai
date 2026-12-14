@@ -3,7 +3,6 @@ package generators
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,28 +14,6 @@ import (
 	"github.com/reusee/tai/modes"
 	"github.com/reusee/tai/nets"
 )
-
-// errorAfterNState wraps a State and fails AppendContent after maxCalls
-// successful calls. Used to test that Generate preserves partial state
-// when AppendContent fails mid-stream.
-type errorAfterNState struct {
-	State
-	calls    int
-	maxCalls int
-}
-
-func (s *errorAfterNState) AppendContent(content *Content) (State, error) {
-	s.calls++
-	if s.calls > s.maxCalls {
-		return s, errors.New("append content failed")
-	}
-	inner, err := s.State.AppendContent(content)
-	if err != nil {
-		return s, err
-	}
-	s.State = inner
-	return s, nil
-}
 
 func TestOpenAI(t *testing.T) {
 	t.Skip()
@@ -278,8 +255,9 @@ func TestOpenAIStreamingPreservesPartialState(t *testing.T) {
 	})
 
 	// Allow 1 successful AppendContent; the 2nd call (from the second
-	// flushed chunk) will fail. The first chunk's content is already
-	// in ret when the error occurs.
+	// flushed chunk) will fail. The first chunk's content is already in
+	// the returned state when the error occurs.
+	inputCount := CountContents(baseState)
 	failingState := &errorAfterNState{
 		State:    baseState,
 		maxCalls: 1,
@@ -298,6 +276,12 @@ func TestOpenAIStreamingPreservesPartialState(t *testing.T) {
 	}
 	if ret == nil {
 		t.Fatal("expected partial state to be preserved on error, got nil")
+	}
+	if got := CountContents(ret); got <= inputCount {
+		t.Fatalf("returned state lost the partial content: %d contents, want more than %d", got, inputCount)
+	}
+	if got := CountContents(failingState); got != inputCount {
+		t.Fatalf("Generate mutated the input state: %d contents, want %d", got, inputCount)
 	}
 }
 

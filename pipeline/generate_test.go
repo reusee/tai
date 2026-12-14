@@ -925,7 +925,14 @@ func (s decoratorCapture) AppendContent(content *generators.Content) (generators
 	*s.captured = append(*s.captured, content)
 	newUpstream, err := s.State.AppendContent(content)
 	if err != nil {
-		return nil, err
+		// Preserve the decorator when the embedded State returns a nil
+		// State with the error: a nil result would discard the observed
+		// chain before the generation loop's retry gate can read it.
+		// See generators.TheoryOfStateImmutability.
+		if newUpstream == nil {
+			newUpstream = s.State
+		}
+		return decoratorCapture{State: newUpstream, captured: s.captured}, err
 	}
 	return decoratorCapture{State: newUpstream, captured: s.captured}, nil
 }
