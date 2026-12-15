@@ -808,18 +808,22 @@ func (ls *loopState) attemptParent() string {
 	return ls.currentAttempt
 }
 
-// writeAttemptNode writes the structure node of the current attempt
-// under the session parent and records it as the attempt parent for
-// every node written until the next attempt opens: the attempt's
-// response, summaries, blocks, errors, events, feedback, and idle
-// input hang under it. The user prompts the attempt consumes — the
-// initial input on the first attempt, and the feedback and idle input
-// queued since the previous attempt — join the attempt node, written
-// right after it opens and before its generator node. The node
-// content carries the attempt number, which continues across the
-// loops of a goal. The system node is written before any attempt and
-// stays the attempt nodes' sibling. See TheoryOfSessionTree.
+// writeAttemptNode opens the current attempt: it counts the attempt in
+// the run's attempt sequence — the position the first-attempt policy
+// keys on (see TheoryOfFirstAttemptAbandonment) — and writes the
+// structure node of the current attempt under the session parent and
+// records it as the attempt parent for every node written until the
+// next attempt opens: the attempt's response, summaries, blocks,
+// errors, events, feedback, and idle input hang under it. The user
+// prompts the attempt consumes — the initial input on the first
+// attempt, and the feedback and idle input queued since the previous
+// attempt — join the attempt node, written right after it opens and
+// before its generator node. The node content carries the attempt
+// number, which continues across the loops of a goal. The system node
+// is written before any attempt and stays the attempt nodes' sibling.
+// See TheoryOfSessionTree.
 func (ls *loopState) writeAttemptNode() {
+	ls.attemptsInRun++
 	if ls.sessionTree == nil {
 		return
 	}

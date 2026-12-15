@@ -38,6 +38,11 @@ conforming response keeps the ordinary recovery machinery for its later
 attempts: the conversation demonstrably works, so the handoff and retry
 paths apply there.
 
+The policy keys on the attempt's position within the run, not on its
+goal-wide attempt number: a continued loop seeds the number from the
+goal's session tree, so its first attempt carries a number above 1 and
+is still the loop's first attempt.
+
 The abandonment reports the cause. A failure that carries its own
 terminal type keeps it, with a nil handoff: a disk change keeps
 DiskChangeHandoffError, an exceeded context window keeps
@@ -156,9 +161,12 @@ func (ls *loopState) abandonFirstAttempt(
 
 // abortsOnFirstAttempt reports whether the first-attempt policy applies
 // to the current attempt: the policy is enabled and this is the run's
-// first attempt. A later attempt belongs to a loop that already
-// produced conforming output, so it keeps the ordinary recovery paths.
-// See TheoryOfFirstAttemptAbandonment.
+// first attempt, counted within the run. The goal-wide attempt number
+// cannot answer the question, because a continued run resumes it from
+// the goal's session tree, so the run's first attempt is numbered above
+// 1. A later attempt belongs to a loop that already produced conforming
+// output, so it keeps the ordinary recovery paths. See
+// TheoryOfFirstAttemptAbandonment.
 func (ls *loopState) abortsOnFirstAttempt() bool {
-	return ls.opts.AbortOnFirstAttemptFailure && ls.attempt == 1
+	return ls.opts.AbortOnFirstAttemptFailure && ls.attemptsInRun == 1
 }

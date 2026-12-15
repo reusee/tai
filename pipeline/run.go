@@ -367,6 +367,12 @@ type loopState struct {
 	// contents. See TheoryOfLoopEvents and TheoryOfSessionTree.
 	attempt             int
 	attemptInGeneration int
+	// attemptsInRun counts the attempts this run has opened. The
+	// first-attempt policy keys on this position, not on the goal-wide
+	// attempt number: a continued run seeds attempt from the goal's
+	// tree, so its first attempt is numbered above 1 and is still the
+	// run's first attempt. See TheoryOfFirstAttemptAbandonment.
+	attemptsInRun int
 
 	remainingBlocks []blocks.Block
 	maxRetries      int

@@ -13,6 +13,7 @@ import (
 	"github.com/reusee/tai/modes"
 	"github.com/reusee/tai/nets"
 	"github.com/reusee/tai/records"
+	"github.com/reusee/tai/tree"
 )
 
 // withGoalRun resolves the run from a scope that carries the given goal
@@ -317,4 +318,53 @@ func TestRunFirstAttemptAbandonedOnContextExceeded(t *testing.T) {
 			t.Fatal("the first-attempt policy must not produce a handoff")
 		}
 	})
+}
+
+// TestRunFirstAttemptAbandonedOnContinuationFirstAttempt verifies that
+// the first-attempt policy recognizes the first attempt of a continued
+// run: a goal loop after the first resumes the goal-wide attempt number
+// from the goal's session tree, so its first attempt is numbered above
+// 1 and must still be abandoned instead of recovered. See
+// TheoryOfFirstAttemptAbandonment.
+func TestRunFirstAttemptAbandonedOnContinuationFirstAttempt(t *testing.T) {
+	tr, err := tree.New().Write("root", "loop-1", tree.TypeLoop, tree.AuthorProgram, "goal loop 1")
+	if err != nil {
+		t.Fatalf("writing the earlier loop node: %v", err)
+	}
+	tr, err = tr.Write("loop-1", "attempt-1", tree.TypeAttempt, tree.AuthorProgram, "attempt 1")
+	if err != nil {
+		t.Fatalf("writing the earlier attempt node: %v", err)
+	}
+	run := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() *records.Recorder { return nil },
+		func() GoalLoop { return GoalLoop(2) },
+		func() SessionTreeContinuation {
+			return SessionTreeContinuation{Tree: tr, Parent: "loop-1"}
+		},
+	).Get[Run]()
+	callCount := 0
+	_, runErr := runOnce(run, RunOptions{
+		Generator:    nil,
+		InitialState: generators.NewPrompts("", nil),
+		PhaseBuilder: func(g generators.Generator) generators.Phase {
+			callCount++
+			return appendPhase("incomplete output without summary")
+		},
+		RetryOnMissingCompletion: true,
+		MaxRetries:               3,
+		Handoff: func(text string) (*Handoff, error) {
+			t.Fatal("the first-attempt policy must not request a handoff")
+			return nil, nil
+		},
+	})
+	var abandoned *FirstAttemptAbandonedError
+	if !errors.As(runErr, &abandoned) {
+		t.Fatalf("expected FirstAttemptAbandonedError, got %v", runErr)
+	}
+	if callCount != 1 {
+		t.Fatalf("expected 1 attempt with no retry, got %d", callCount)
+	}
 }
