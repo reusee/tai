@@ -107,8 +107,10 @@ generates, the summary and parts are collected, and component output (or
 an idle handler) may schedule the next generation. A retry is a
 re-execution of the phase chain within the same generation, triggered by
 a missing completion (no summary block) or an error after content
-output; each re-execution is a new attempt, numbered 1-based within the
-generation, up to the retry budget. Retries count as attempts in attempt
+output; each re-execution is a new attempt, up to the retry budget.
+Attempt numbering is session-wide — retries and the attempts of later
+generations continue the sequence instead of restarting at 1 (see
+TheoryOfLoopEvents) — and retries count as attempts in attempt
 statistics.
 
 A goal loop enables the first-attempt abandonment policy (see

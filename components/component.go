@@ -47,12 +47,17 @@ only after assembly.
 
 ProcessComponents is the shared function that iterates over Processable
 components in registration order, filtering blocks by each component's Kind
-and calling the component's Process function with the matching blocks. Both
-the ai command (cmd/tai/ai.go) and the generation pipeline (pipeline/generate.go) call
-ProcessComponents with a []Block slice (collected by the BlockHandler during
-generation) and the current state. The function returns remaining blocks (not
-matched by any component), the updated state, combined parts, and whether any
-component triggered a new generation.
+and calling the component's Process function with a ProcessContext carrying
+the matching blocks, their aligned prefetched futures, the current state, the
+filesystem root, the HTTP client, and the session tree with its session
+parent. The generation loop is its only caller: the ai command and every
+other generation command reach it through the pipeline's Run, and
+loopState.runGeneration in pipeline/run.go makes the call. The function
+returns remaining blocks (not matched by any component), the updated state,
+combined parts, one ComponentOutput per component that processed blocks (the
+consumed blocks with their original indexes, and the parts produced), the
+updated session tree, whether any component triggered a new generation, and
+an error if any component failed.
 
 The mechanism makes the coupling between prompt and processing explicit and
 machine-checkable. The system prompt assembly, user prompt assembly, and output
@@ -458,8 +463,9 @@ type ComponentOutput struct {
 // its own block, so duplicate blocks keep their own results. See
 // TheoryOfReadOnlyPrefetch.
 //
-// Both the ai command and the pipeline call this function, so the
-// component processing loop is identical across all generation commands —
+// Every generation command reaches this function through the pipeline's
+// Run, which calls it from loopState.runGeneration in pipeline/run.go, so
+// the component processing loop is identical across all generation commands —
 // only the ComponentSet and block list differ. See TheoryOfComponents.
 func ProcessComponents(
 	ctx context.Context,

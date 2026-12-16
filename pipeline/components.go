@@ -23,10 +23,12 @@ dscope resolves it independently from other modules' ComponentSet providers (e.g
 the ai command's AIComponents).
 
 The pipeline reuses components.CommonComponents for the shell and continue
-component kinds, prepending its codes-specific components (change, go-test,
-go-src, ingest, query-record, response, and self-prompt) and appending summary,
-read-only files (prompt-only), skeleton files (prompt-only), hidden packages
-(prompt-only, conditional), and extra system prompt (prompt-only).
+component kinds: it prepends its codes-specific components (change, go-test,
+go-src, ingest, query-record, response) and appends the common shell and
+continue components, the self-prompt kind component, the disabled-blocks
+notice (conditional), summary, read-only files (prompt-only), skeleton files
+(prompt-only), hidden packages (prompt-only, conditional), and extra system
+prompt (prompt-only), with the prompt-only self-prompt content component last.
 
 The unified block format prompt (blocks.BlockFormatSystemPrompt) is included
 as the first prompt-only component: every block-using component set must carry
@@ -105,9 +107,10 @@ The continue component stays in the common set: continue blocks remain the
 model's way of prompting the next round's user input.
 
 The self-prompt pair follows the same split. The kind component
-(selfprompts.NewComponent) sits with the other kind prompts and applies one
-round's batch to .tai/self-prompt in the tai dir — the nearest go.mod
-directory, else the git worktree root, else the working directory (see
+(selfprompts.NewComponent) sits after the common shell and continue
+components and before the disabled-blocks notice and the summary component;
+it applies one round's batch to .tai/self-prompt in the tai dir — the nearest
+go.mod directory, else the git worktree root, else the working directory (see
 pathutil.TheoryOfTaiDir) — the directives the model maintains for its future
 sessions; the prompt-only content component
 (selfprompts.NewContentComponent) is appended last, after the extra prompts,

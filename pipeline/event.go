@@ -39,10 +39,10 @@ position attributes every occurrence to its attempt and, through it,
 to its goal loop; no attempt or loop number is stamped onto the node.
 The loop's event nodes carry an event-subtype type — one of the event
 subtypes (generator, usage, truncated, retry, handoff-start, handoff,
-synthesized-summary, api_error, continue, idle, run-error, context) —
-and the goal runner writes goal verdicts as tree.TypeGoal structure
-nodes, while the node name carries the subtype as a prefix, made
-unique by AutoName, so typed event nodes carry their kind in their
+synthesized-summary, api_error, continue, idle, abandoned, run-error,
+context) — and the goal runner writes goal verdicts as tree.TypeGoal
+structure nodes, while the node name carries the subtype as a prefix,
+made unique by AutoName, so typed event nodes carry their kind in their
 names. The node content is the human-readable description; multi-line
 content (handoff summaries) collapses by default in the display
 front-end's Tree tab. Change blocks and their results are block nodes,
