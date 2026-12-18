@@ -348,38 +348,24 @@ func TestApplyChangeBlockTreeStructuredEdits(t *testing.T) {
 	})
 }
 
-func TestValidateChangeBlockTreeStructuredTargets(t *testing.T) {
-	t.Run("RegisteredFileAllowsStructuralOps", func(t *testing.T) {
-		for _, op := range []string{"MODIFY", "ADD_BEFORE", "ADD_AFTER"} {
-			h := ChangeBlock{Op: op, Target: "someHeading", FilePath: "notes.md", Body: "content"}
-			if err := ValidateChangeBlock(h); err != nil {
-				t.Fatalf("%s on a registered non-Go file should be allowed: %v", op, err)
-			}
-		}
-		h := ChangeBlock{Op: "DELETE", Target: "someHeading", FilePath: "notes.md"}
-		if err := ValidateChangeBlock(h); err != nil {
-			t.Fatalf("DELETE by outline path should be allowed: %v", err)
-		}
-	})
+// TestApplyChangeBlockUnregisteredNonGoFileRejected pins that a structural
+// operation on a non-Go file with no registered grammar is rejected: the
+// target path has no outline to resolve against.
+func TestApplyChangeBlockUnregisteredNonGoFileRejected(t *testing.T) {
+	applyChangeBlock := newTestScope(t).Get[ApplyChangeBlock]()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
 
-	t.Run("UnregisteredFileRejectsStructuralOps", func(t *testing.T) {
-		h := ChangeBlock{Op: "MODIFY", Target: "someDecl", FilePath: "data.zqx", Body: "content"}
-		if err := ValidateChangeBlock(h); err == nil {
-			t.Fatal("expected error for MODIFY on a file without a registered grammar")
-		}
-	})
-
-	t.Run("SpecialTargetsStayGoOnly", func(t *testing.T) {
-		h := ChangeBlock{Op: "MODIFY", Target: "package", FilePath: "notes.md", Body: "package x"}
-		if err := ValidateChangeBlock(h); err == nil {
-			t.Fatal("expected error for the Go-only package target on a non-Go file")
-		}
-	})
-
-	t.Run("FileAnchorsAreNotTreePaths", func(t *testing.T) {
-		h := ChangeBlock{Op: "DELETE", Target: "BEGIN", FilePath: "notes.md"}
-		if err := ValidateChangeBlock(h); err == nil {
-			t.Fatal("expected error for the BEGIN file anchor used as a non-Go tree target")
-		}
-	})
+	h := ChangeBlock{
+		Op:       "MODIFY",
+		Target:   "someDecl",
+		FilePath: "data.zqx",
+		Body:     "content",
+	}
+	if err := applyChangeBlock(root, h); err == nil {
+		t.Fatal("expected an error for MODIFY on a file without a registered grammar")
+	}
 }

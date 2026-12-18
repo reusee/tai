@@ -1,12 +1,10 @@
 package changes
 
 import (
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,8 +21,8 @@ provider resolution time, and only runtime values — the target store or
 root, and the change block content — are passed as function arguments.
 
 The public types (ApplyChangeBlock, ApplyChangeBlockStore, ApplyChangeBlocks,
-ApplyChangeBlocksStore, ApplyDiffFile, BuildChangeBlockHandler) are
-dscope-provided function types.
+ApplyChangeBlocksStore, BuildChangeBlockHandler) are dscope-provided function
+types.
 
 Internal helpers (ParseAndFormat, ApplySpecialTargetModify, ApplyFileLevelOp,
 ApplyTextLevelOp, ApplyGoModification) are exported dscope-provided types that
@@ -32,7 +30,7 @@ decompose the apply logic into focused units. They must be exported because
 dscope uses reflect to discover provider methods. The dependency chain flows
 from ParseAndFormat to ApplySpecialTargetModify and ApplyGoModification, and
 finally to ApplyChangeBlockStore, ApplyChangeBlock, ApplyChangeBlocks,
-ApplyChangeBlocksStore, ApplyDiffFile, and BuildChangeBlockHandler.
+ApplyChangeBlocksStore, and BuildChangeBlockHandler.
 `
 
 // FileWriteTimes provider: the process-wide write-time tracker shared by
@@ -56,11 +54,6 @@ type ApplyChangeBlocks func(bs []blocks.Block, root *os.Root) error
 
 // ApplyChangeBlocksStore applies all change blocks to the given FileStore.
 type ApplyChangeBlocksStore func(bs []blocks.Block, store FileStore) error
-
-// ApplyDiffFile streams change blocks from a boundary-delimited diff file,
-// applies each one to the working tree, and removes successfully applied
-// change blocks from the diff file.
-type ApplyDiffFile func(root *os.Root, diffFilePath string) iter.Seq2[ChangeBlock, error]
 
 // Internal dscope-provided function types. These decompose the apply logic
 // into focused units, each capturing its dependencies via dscope provider
@@ -385,12 +378,10 @@ func (Module) ApplyGoModification(
 // change block to a FileStore. Path resolution, file-level ops, text-level
 // ops, tree-structured ops on grammar-registered non-Go files, non-Go
 // handling, and Go modification are delegated to focused dscope-provided
-// functions. The operation is validated here rather than only in
-// ValidateChangeBlock, because the streaming handler
-// (BuildChangeBlockHandler) parses blocks without passing through the diff
-// file's validator: an unknown op would otherwise fall through the edit
-// switch and silently delete the target declaration. See
-// TheoryOfChangeBlockApplication.
+// functions. The operation is validated here because the streaming handler
+// (BuildChangeBlockHandler) parses blocks without a separate validation
+// pass, and an unknown op would otherwise fall through the edit switch and
+// silently delete the target declaration. See TheoryOfChangeBlockApplication.
 func (Module) ApplyChangeBlockStore(
 	applyFileLevelOp ApplyFileLevelOp,
 	applyTextLevelOp ApplyTextLevelOp,
@@ -506,79 +497,5 @@ func (Module) ApplyChangeBlocks(
 ) ApplyChangeBlocks {
 	return func(bs []blocks.Block, root *os.Root) error {
 		return applyChangeBlocksStore(bs, NewRootStoreWithWriteTimes(root, writeTimes))
-	}
-}
-
-// ApplyDiffFile provider: streams change blocks from a diff file, applies
-// each via ApplyChangeBlock, and removes applied blocks from the diff file.
-func (Module) ApplyDiffFile(
-	applyChangeBlock ApplyChangeBlock,
-) ApplyDiffFile {
-	return func(root *os.Root, diffFilePath string) iter.Seq2[ChangeBlock, error] {
-		return func(yield func(ChangeBlock, error) bool) {
-			content, err := root.ReadFile(diffFilePath)
-			if err != nil {
-				content, err = os.ReadFile(diffFilePath)
-				if err != nil {
-					yield(ChangeBlock{}, err)
-					return
-				}
-			}
-
-			writeDiff := func() error {
-				trimmed := bytes.TrimSpace(content)
-				if err := root.WriteFile(diffFilePath, trimmed, 0644); err != nil {
-					return os.WriteFile(diffFilePath, trimmed, 0644)
-				}
-				return nil
-			}
-
-			modified := false
-			cursor := 0
-			for {
-				block, relStart, relEnd, ok, err := blocks.ParseFirstBlock(content[cursor:])
-				if err != nil {
-					if modified {
-						writeDiff()
-					}
-					yield(ChangeBlock{}, err)
-					return
-				}
-				if !ok {
-					break
-				}
-				start := cursor + relStart
-				end := cursor + relEnd
-				if block.Kind != "change" {
-					cursor = end
-					continue
-				}
-				h, parsedOk := ParseChangeBlock(block)
-				if !parsedOk {
-					cursor = end
-					continue
-				}
-				if err := applyChangeBlock(root, h); err != nil {
-					if modified {
-						writeDiff()
-					}
-					yield(h, fmt.Errorf("change block %s %s: %w", h.Op, h.Target, err))
-					return
-				}
-				content = append(content[:start], content[end:]...)
-				modified = true
-				cursor = min(start, len(content))
-				if !yield(h, nil) {
-					writeDiff()
-					return
-				}
-			}
-			if modified {
-				if err := writeDiff(); err != nil {
-					yield(ChangeBlock{}, err)
-					return
-				}
-			}
-		}
 	}
 }

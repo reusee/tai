@@ -13,7 +13,6 @@ go install github.com/reusee/tai/cmd/tai@latest
 | `tai` | Default command. Inside a Go module it generates Go code; outside one it generates changes for arbitrary text files |
 | `tai ai` | Interactive chat session with a persistent per-model user profile |
 | `tai next` | Answer a task from the assembled context. Text output only; no file changes |
-| `tai patch` | Apply the change blocks in `.AI` to the working tree, without calling a model |
 | `tai ping` | Test whether a model is reachable and passes its protocol's capability test |
 | `tai record` | List, show, and analyze recorded interaction sessions |
 
@@ -52,12 +51,6 @@ Pipe input instead of quoting it:
 git diff | tai next -stdin -model gemini-pro chat "review this patch"
 ```
 
-Generate changes without applying them, review them, then apply:
-
-```
-tai -no-apply -model gemini-pro chat "add input validation to the CreateUser handler" > .AI
-tai patch
-```
 
 Test a model:
 
@@ -380,4 +373,4 @@ In `ai` and `next`, the bottom row of the Output tab is the chat input. Click th
 
 The record browser uses a single tab and the same scroll, `v`, `c`, `?`, and `q` keys. `Enter` opens the selected record. `/` opens a keyword bar, whose `Enter` runs the search; `Esc` closes the bar or steps back one view level, and `r` reloads the record list.
 
-When stdout is redirected to another program or a file, for example `tai next | tee .AI`, the default is plain command-line output, because the UI would write to the terminal and a piped consumer would receive nothing. Use `-tui` to force the terminal UI and `-cli` to force plain output.
+When stdout is redirected to another program or a file, for example `tai next | tee out.txt`, the default is plain command-line output, because the UI would write to the terminal and a piped consumer would receive nothing. Use `-tui` to force the terminal UI and `-cli` to force plain output.

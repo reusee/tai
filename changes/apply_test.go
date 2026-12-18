@@ -819,103 +819,6 @@ func TestApplyChangeBlockPathWithDoubleDotPrefix(t *testing.T) {
 	}
 }
 
-func TestApplyUnclosedBlockError(t *testing.T) {
-	applyDiffFile := newTestScope(t).Get[ApplyDiffFile]()
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-
-	content := "《龘靐 change:?op=MODIFY&target=Foo&file-path=%2Ff.go\nfunc Foo() {}\n"
-	diffPath := filepath.Join(dir, "diff.txt")
-	if err := os.WriteFile(diffPath, []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	sawError := false
-	for _, err := range applyDiffFile(root, diffPath) {
-		if err == nil {
-			t.Fatal("expected error, got a change block")
-		}
-		sawError = true
-		if !strings.Contains(err.Error(), "unclosed") {
-			t.Fatalf("expected unclosed block error, got: %v", err)
-		}
-	}
-	if !sawError {
-		t.Fatal("expected an error from ApplyChangeBlock")
-	}
-}
-
-func TestApplyPreservesNonChangeBlocks(t *testing.T) {
-	applyDiffFile := newTestScope(t).Get[ApplyDiffFile]()
-	run := func(t *testing.T, content string) {
-		dir := t.TempDir()
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer root.Close()
-
-		original := "package x\n\nfunc Old() {}\n"
-		if err := root.WriteFile("test.go", []byte(original), 0644); err != nil {
-			t.Fatal(err)
-		}
-
-		diffPath := filepath.Join(dir, "diff.txt")
-		if err := os.WriteFile(diffPath, []byte(content), 0644); err != nil {
-			t.Fatal(err)
-		}
-
-		count := 0
-		for _, err := range applyDiffFile(root, diffPath) {
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			count++
-		}
-		if count != 1 {
-			t.Fatalf("expected 1 change block, got %d", count)
-		}
-
-		remaining, err := os.ReadFile(diffPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		remainingStr := string(remaining)
-		if strings.Contains(remainingStr, "龘靐") {
-			t.Fatalf("applied change block should be removed from diff file:\n%s", remainingStr)
-		}
-		if !strings.Contains(remainingStr, "Renamed Old to New.") {
-			t.Fatalf("summary block should be preserved in diff file:\n%s", remainingStr)
-		}
-
-		result, err := root.ReadFile("test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		resultStr := string(result)
-		if strings.Contains(resultStr, "Old") {
-			t.Fatalf("result should not contain Old:\n%s", resultStr)
-		}
-		if !strings.Contains(resultStr, "func New() {}") {
-			t.Fatalf("result should contain New:\n%s", resultStr)
-		}
-	}
-
-	changeBlock := "《龘靐 change:?op=MODIFY&target=Old&file-path=test.go\nfunc New() {}\n龘靐\n"
-	summaryBlock := "《齉爩 summary\n- Renamed Old to New.\n齉爩\n"
-
-	t.Run("ChangeThenSummary", func(t *testing.T) {
-		run(t, changeBlock+"\n"+summaryBlock)
-	})
-	t.Run("SummaryThenChange", func(t *testing.T) {
-		run(t, summaryBlock+"\n"+changeBlock)
-	})
-}
-
 func TestApplyChangeBlockMultiEntityRemovesDuplicates(t *testing.T) {
 	applyChangeBlock := newTestScope(t).Get[ApplyChangeBlock]()
 	dir := t.TempDir()
@@ -1399,9 +1302,9 @@ func TestApplyChangeBlockInsertKeepsLinesSeparated(t *testing.T) {
 	// without an automatic separator, the first inserted line merges into
 	// the anchor line (INSERT_AFTER) or the anchor line merges into the
 	// last inserted line (INSERT_BEFORE). These subtests reproduce the
-	// merge end-to-end through block parsing and diff application.
+	// merge end-to-end through change block application.
 	// See TheoryOfTextLevelOperations.
-	applyDiffFile := newTestScope(t).Get[ApplyDiffFile]()
+	applyChangeBlock := newTestScope(t).Get[ApplyChangeBlock]()
 
 	t.Run("InsertBefore", func(t *testing.T) {
 		dir := t.TempDir()
@@ -1416,16 +1319,14 @@ func TestApplyChangeBlockInsertKeepsLinesSeparated(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		diffPath := filepath.Join(dir, "diff.txt")
-		content := "《龘靐 change:?op=INSERT_BEFORE&find=%23%23%20Section&file-path=readme.md\n## New Section\n龘靐\n"
-		if err := os.WriteFile(diffPath, []byte(content), 0644); err != nil {
+		err = applyChangeBlock(root, ChangeBlock{
+			Op:       "INSERT_BEFORE",
+			Find:     "## Section",
+			FilePath: "readme.md",
+			Body:     "## New Section",
+		})
+		if err != nil {
 			t.Fatal(err)
-		}
-
-		for _, err := range applyDiffFile(root, diffPath) {
-			if err != nil {
-				t.Fatal(err)
-			}
 		}
 
 		result, err := root.ReadFile("readme.md")
@@ -1450,16 +1351,14 @@ func TestApplyChangeBlockInsertKeepsLinesSeparated(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		diffPath := filepath.Join(dir, "diff.txt")
-		content := "《龘靐 change:?op=INSERT_AFTER&find=%5Bdependencies%5D&file-path=Cargo.toml\nserde = { version = \"1.0\", features = [\"derive\"] }\n龘靐\n"
-		if err := os.WriteFile(diffPath, []byte(content), 0644); err != nil {
+		err = applyChangeBlock(root, ChangeBlock{
+			Op:       "INSERT_AFTER",
+			Find:     "[dependencies]",
+			FilePath: "Cargo.toml",
+			Body:     "serde = { version = \"1.0\", features = [\"derive\"] }",
+		})
+		if err != nil {
 			t.Fatal(err)
-		}
-
-		for _, err := range applyDiffFile(root, diffPath) {
-			if err != nil {
-				t.Fatal(err)
-			}
 		}
 
 		result, err := root.ReadFile("Cargo.toml")
@@ -1470,7 +1369,6 @@ func TestApplyChangeBlockInsertKeepsLinesSeparated(t *testing.T) {
 			t.Fatalf("inserted content must stay on its own line:\n%s", string(result))
 		}
 	})
-
 }
 
 func TestApplyTextEditInsertMidlineKeepsInsertedLinesSeparate(t *testing.T) {

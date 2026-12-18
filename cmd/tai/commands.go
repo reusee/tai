@@ -35,7 +35,6 @@ func (Module) Command(
 var commands = apps.Apps{
 	NextCommand,
 	AICommand,
-	PatchCommand,
 	PingCommand,
 	RecordCommand,
 }

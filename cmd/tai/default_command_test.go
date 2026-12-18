@@ -37,7 +37,6 @@ func TestDefaultCommandAutoDetection(t *testing.T) {
 	for _, app := range []apps.App{
 		NextCommand,
 		AICommand,
-		PatchCommand,
 		PingCommand,
 		RecordCommand,
 		GoModuleCommand,

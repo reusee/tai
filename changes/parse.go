@@ -1,7 +1,6 @@
 package changes
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/reusee/tai/blocks"
@@ -56,15 +55,15 @@ package, or updating imports across dependent files. ChangeBlockPrompt's
 "Special Go-Only Targets (MODIFY)" section is itself the theory text for
 the targets' body contracts and is not repeated here.
 
-ValidateChangeBlock rejects the targets on non-Go files, because MODIFY is
-not a file-level operation, and rejects every operation other than MODIFY
-for them. The "import" target unifies replacement and insertion into a
-single "set imports" operation. Both targets require a real package clause:
-a file that does not exist, or whose source carries no package clause, is
-rejected with an error, because the computed insertion offsets are relative
-to a real package clause and a synthetic one cannot be modified. Both
-targets run goimports after replacement to ensure valid formatting and
-import synchronization.
+The apply layer rejects the targets on non-Go files, because MODIFY is not
+a file-level operation, and rejects every operation other than MODIFY for
+them. The "import" target unifies replacement and insertion into a single
+"set imports" operation. Both targets require a real package clause: a file
+that does not exist, or whose source carries no package clause, is rejected
+with an error, because the computed insertion offsets are relative to a real
+package clause and a synthetic one cannot be modified. Both targets run
+goimports after replacement to ensure valid formatting and import
+synchronization.
 `
 
 const TheoryOfPreciseModifications = `
@@ -80,28 +79,6 @@ section carries this guidance.
 ` // isGoFile reports whether the given file path has a .go extension.
 func isGoFile(path string) bool {
 	return strings.HasSuffix(path, ".go")
-}
-
-// isFileLevelOperation reports whether the operation does not require
-// structural identification of declarations within the file. WRITE replaces
-// the entire file content, RENAME renames a file, and DELETE with target=*
-// removes an entire file; none of these require parsing the file's structure.
-// All other operations (MODIFY, ADD_BEFORE, ADD_AFTER, and DELETE with a
-// specific declaration target) require structural identification: through
-// go/ast for Go files, or through the outline path for non-Go files with a
-// registered grammar. See TheoryOfNonGoFileChanges and
-// TheoryOfTreeStructuredEdits.
-func isFileLevelOperation(op, target string) bool {
-	switch op {
-	case "WRITE":
-		return true
-	case "RENAME":
-		return true
-	case "DELETE":
-		return target == "*"
-	default:
-		return false
-	}
 }
 
 // isTextLevelOperation reports whether the operation applies a text-based
@@ -135,55 +112,6 @@ func isKnownOperation(op string) bool {
 	}
 }
 
-// ValidateChangeBlock validates that the change block's operation is valid
-// for the target file type. Every operation must be one of the taught
-// change block operations: an unknown op matches no branch of the edit
-// switch and would otherwise silently delete the target declaration.
-// Non-Go files support file-level operations
-// (WRITE, RENAME, DELETE with target=*) and text-level operations (REPLACE,
-// INSERT_BEFORE, INSERT_AFTER). Non-Go files backed by a gotreesitter grammar
-// additionally support tree-structured operations (MODIFY, ADD_BEFORE,
-// ADD_AFTER, DELETE with a specific outline-path target). See
-// TheoryOfNonGoFileChanges and TheoryOfTreeStructuredEdits.
-// Go files do not support text-level operations because the model cannot
-// reliably reproduce whitespace in the find string; structural operations
-// must be used instead. See TheoryOfTextLevelOperations.
-// "package" and "import" are special Go-only targets that support only MODIFY.
-// See TheoryOfSpecialGoTargets.
-func ValidateChangeBlock(h ChangeBlock) error {
-	if !isKnownOperation(h.Op) {
-		return fmt.Errorf("unknown change operation %q; the supported operations are MODIFY, ADD_BEFORE, ADD_AFTER, DELETE, RENAME, WRITE, REPLACE, INSERT_BEFORE, INSERT_AFTER", h.Op)
-	}
-	if !isGoFile(h.FilePath) && !isFileLevelOperation(h.Op, h.Target) && !isTextLevelOperation(h.Op) {
-		// Grammar-registered non-Go files also support tree-structured
-		// operations addressed by outline path. See
-		// TheoryOfTreeStructuredEdits.
-		if !isTreeStructuredOperation(h.Op, h.Target) || !isTreeStructuredTarget(h.FilePath) {
-			return fmt.Errorf("non-Go file %q only supports WRITE, RENAME, DELETE with target=*, REPLACE, INSERT_BEFORE, INSERT_AFTER, or tree-structured operations (MODIFY, ADD_BEFORE, ADD_AFTER, DELETE by outline path) on files with a registered grammar; got op=%q target=%q", h.FilePath, h.Op, h.Target)
-		}
-	}
-	// Go files do not support text-level operations (REPLACE, INSERT_BEFORE,
-	// INSERT_AFTER) because the model has difficulty correctly reproducing
-	// whitespace characters in the find string, leading to matching failures.
-	// Structural operations (MODIFY, ADD_BEFORE, ADD_AFTER, DELETE) use
-	// AST-based declaration matching and are always available for Go files.
-	// See TheoryOfTextLevelOperations.
-	if isGoFile(h.FilePath) && isTextLevelOperation(h.Op) {
-		return fmt.Errorf("Go file %q does not support text-level operations (REPLACE, INSERT_BEFORE, INSERT_AFTER); use structural operations (MODIFY, ADD_BEFORE, ADD_AFTER, DELETE) instead", h.FilePath)
-	}
-	// "package" and "import" are special Go-only targets that support
-	// only the MODIFY operation. See TheoryOfSpecialGoTargets.
-	if (h.Target == "package" || h.Target == "import") && h.Op != "MODIFY" {
-		return fmt.Errorf("target %q only supports MODIFY, got op=%q", h.Target, h.Op)
-	}
-	// Text-level operations require a non-empty find attribute to locate
-	// the unique string anchor in the file. See TheoryOfTextLevelOperations.
-	if isTextLevelOperation(h.Op) && h.Find == "" {
-		return fmt.Errorf("op %q requires a non-empty find attribute", h.Op)
-	}
-	return nil
-}
-
 // ParseChangeBlock extracts a ChangeBlock from a change block's attributes
 // and body. In the URI header format, the change block's metadata (op,
 // target, file-path, find) is specified as key=value pairs in the opening
@@ -203,33 +131,6 @@ func ParseChangeBlock(block blocks.Block) (h ChangeBlock, ok bool) {
 	h.Find = block.Attributes["find"]
 	h.Body = block.Body
 	return h, true
-}
-
-// ParseFirstBoundaryChangeBlock scans content for the first boundary-delimited
-// change block, parses its attributes, and returns the resulting ChangeBlock.
-func ParseFirstBoundaryChangeBlock(content []byte) (h ChangeBlock, start int, end int, ok bool, err error) {
-	block, start, end, ok, err := blocks.ParseFirstBlock(content)
-	if err != nil {
-		return h, 0, 0, false, err
-	}
-	if !ok || block.Kind != "change" {
-		return h, 0, 0, false, nil
-	}
-
-	h, parsedOk := ParseChangeBlock(block)
-	if !parsedOk {
-		return h, 0, 0, false, nil
-	}
-
-	// Validate the operation against the file's capabilities: non-Go files
-	// support file-level, text-level, and — when a grammar is registered —
-	// tree-structured operations. See TheoryOfNonGoFileChanges and
-	// TheoryOfTreeStructuredEdits.
-	if err := ValidateChangeBlock(h); err != nil {
-		return h, 0, 0, false, err
-	}
-
-	return h, start, end, true, nil
 }
 
 const ChangeBlockPrompt = `**Change Block Kind:**

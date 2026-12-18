@@ -692,7 +692,6 @@ func TestCommandInteractiveFlags(t *testing.T) {
 	for name, app := range map[string]apps.App{
 		"default (go module)": GoModuleCommand,
 		"default (any text)":  AnyTextCommand,
-		"patch":               PatchCommand,
 		"ping":                PingCommand,
 		"record":              RecordCommand,
 	} {
