@@ -182,6 +182,19 @@ front-end's Tree tab), or written to the output writer (failure notes
 to stderr) otherwise.
 `
 
+const TheoryOfGoalCompletionGuards = `
+A loop that leaves emitted blocks unprocessed because the session cannot handle
+their kinds is reported and repeated, whether or not it declared done. A done
+declaration therefore requires Result.UnprocessedBlocks to be empty. That list
+contains the RemainingBlocks entries rejected by the session's kind predicate
+and accumulates across generations, so a block left by an earlier correction
+round still blocks done in that loop's result. Known kinds handled outside the
+component loop, including dry-run change blocks and done, do not block
+completion. The fresh result must prove a clean completion. This is an
+additional necessary condition alongside the change-free and verification rules
+in TheoryOfGoalMode.
+`
+
 const TheoryOfGoalNoTask = `
 
 Goal no-task theory:
@@ -795,8 +808,9 @@ func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalRep
 // without a done block is a model output failure, so the runner carries
 // corrective feedback into the next loop and continues; a clean loop
 // with changes and no done block outside the review phase clears the
-// feedback. See TheoryOfGoalMode, goalReviewDiffPrompt and
-// TheoryOfGoalReviewModel.
+// feedback. A loop that leaves blocks of unavailable kinds unprocessed
+// is reported and repeated, whether or not it declared done. See
+// TheoryOfGoalMode, goalReviewDiffPrompt and TheoryOfGoalReviewModel.
 func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter goalReporter) bool {
 	s.consecutiveErrors = 0
 	s.lastErrMsg = ""
@@ -820,6 +834,20 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 			foundDone = true
 			break
 		}
+	}
+	var unprocessedKinds []string
+	for _, block := range result.UnprocessedBlocks {
+		unprocessedKinds = append(unprocessedKinds, block.Kind)
+	}
+	if len(unprocessedKinds) > 0 {
+		reporter.failure(fmt.Sprintf(
+			"Goal loop %d left %d block(s) not processed (kinds: %q).\n",
+			loopsRun, len(unprocessedKinds), unprocessedKinds))
+		s.pendingDoneVerification = false
+		s.feedback = GoalFeedback(fmt.Sprintf(
+			"[System note: The previous goal loop left %d emitted block(s) not processed (kinds: %q). These blocks were NOT interpreted or handled. Use a supported replacement kind or deliver their content as plain text, and do not declare done until every emitted block has been processed.]",
+			len(unprocessedKinds), unprocessedKinds))
+		return false
 	}
 
 	// A change-free loop that emitted the done block is the run's only

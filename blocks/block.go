@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -99,6 +100,14 @@ because the parser closes the block at the first line matching the
 delimiter, a body line equal to the delimiter prematurely terminates the
 block and discards the remaining content — violating either integrity
 guarantee corrupts the block.
+
+At a strict line start, a block-like opening whose delimiter fails the Han
+requirement is diagnosed under TheoryOfBlockFormat when its header is an
+explicit URI form with a colon or a matching closing line supplies evidence.
+The streaming parser also accepts a bare kind recognized by the session's
+known-kind predicate as evidence. An unrecognized bare kind and a kindless
+opening without closing evidence remain ambiguous prose. The diagnostic does
+not make the opening a valid block.
 `
 
 const TheoryOfNestedBlockParsing = `
@@ -134,6 +143,21 @@ is a truncated block. The parser reports an unclosed-block error.
 
 An opening line with a valid two-character Han delimiter followed by an invalid or
 incomplete URI header is a malformed block reported as a parse error.
+
+At a strict line start, an invalid delimiter is not automatically prose. An
+explicit-header form, where the remainder contains a colon, or a matching closing
+line is evidence of an intended block, so the parser reports a BlockParseError
+naming the candidate delimiter even when the header itself is malformed. A bare
+kind without a colon needs the matching closing line or recognition by the
+streaming session's known-kind predicate; a kindless opening needs the closing
+line. Ambiguous prose and punctuation-glued lenient openings remain outside
+this diagnostic path.
+
+A mid-line opening is diagnosed only when it forms a complete valid block;
+the error tells the model to move the marker to a new line. Incomplete or
+malformed mid-line candidates remain prose, because they are indistinguishable
+from ordinary uses of 《. A potential candidate pauses streaming until Flush,
+so a later valid block cannot discard the evidence before that decision.
 `
 
 // TheoryOfLenientOpeningMarkers documents the lenient acceptance of opening
@@ -189,7 +213,11 @@ collision hints.
 const TheoryOfBareKinds = `
 Models may emit block opening markers with a bare kind when no parameters are needed:
 《DELIMITER kind instead of 《DELIMITER kind:. Both no-parameter forms are accepted
-on equal footing.
+on equal footing for valid blocks. For an invalid-delimiter opening without a
+closing line, the explicit colon supplies header evidence. A bare kind is also
+sufficient evidence when the streaming session's known-kind predicate recognizes
+it; without that recognition it remains ambiguous prose. See
+TheoryOfBoundaryUniqueness.
 `
 
 const TheoryOfOpFunctionNameHeaders = `
@@ -271,7 +299,7 @@ DELIMITER
 - **Self-check (run it every time)**: Before emitting 《, look at the character you are writing it after. It MUST be a newline — or nothing, when the marker is the first output of the response. When anything else precedes it — a word, a punctuation mark, a space, a list bullet, a code fence — emit a newline first, then the marker.
 - The closing marker (DELIMITER) MUST appear on its own line — the delimiter alone, with nothing else on that line.
 - NEVER place the opening marker at the end of a line of text. If prose immediately precedes a block, end the prose with a newline first, then start the marker on its own new line.
-- Any ` + "`《`" + ` that is not at the start of a line is treated as regular content and will NOT be recognized as a block marker; the block will be silently ignored and its content will be lost.
+- Start every block on a new line so the parser recognizes the opening marker and processes the block.
 - Do this (marker starts on its own line after the prose):
   Some explanation text.
   《龃龉 example:?param=value
@@ -282,12 +310,12 @@ DELIMITER
 - Generate a fresh delimiter for each block: an uncommon Chinese two-character word (e.g., 彳亍).
 - **Never reuse a delimiter that appears in any example in this prompt.** The example delimiters are illustrative only; copying them causes the parser to mismatch closing markers and corrupt blocks.
 - Each block in a response must use a distinct pair of uncommon Chinese characters so the parser can unambiguously pair each opening marker with its closing line.
-- **Body-disjointness (HARD REQUIREMENT)**: The delimiter MUST NOT appear anywhere in the block body (the code or text between the markers). Because the parser closes the block at the first line matching the delimiter, a body line that matches the delimiter prematurely closes the block and truncates all remaining content. Two uncommon Chinese characters are very unlikely to appear in code or prose, but MUST verify the chosen pair is absent from the body before emitting the block. This is not a suggestion: a delimiter that appears in the body corrupts the block.
+- **Body-disjointness (HARD REQUIREMENT)**: The delimiter MUST NOT appear anywhere in the block body (the code or text between the markers). Because the parser closes the block at the first line matching the delimiter, a body line that matches the delimiter prematurely terminates the block and truncates all remaining content. Two uncommon Chinese characters are very unlikely to appear in code or prose, but MUST verify the chosen pair is absent from the body before emitting the block. This is not a suggestion: a delimiter that appears in the body corrupts the block.
 
 **Delimiter Matching (CRITICAL):**
 - The opening marker and the closing line form a MATCHED PAIR: a block opened with 《龃龉 example:?param=value MUST be closed with the EXACT same delimiter string 龃龉, never 彳亍 or any other delimiter.
-- A closing line that does not match the opening delimiter is treated as body content, not a closing marker. The parser continues scanning for the matching delimiter; if no matching closing line is found, the block is unclosed — the opening marker's block never completes and its content is discarded.
-- Always close a block with the same delimiter used to open it. Before writing each closing line, verify it matches the opening delimiter of the same block. The most common cause of mismatched delimiters is copying a delimiter from another block or from an example instead of reusing the opening delimiter.
+- A closing line that does not match the opening delimiter is treated as body content, not a closing marker. The parser continues scanning for the matching delimiter; if no matching delimiter line is found, the block is unclosed — the opening marker's block never completes and its content is discarded.
+- Always close a block with the same delimiter you used to open it. Before writing each closing line, verify it matches the opening delimiter of the same block. The most common cause of mismatched delimiters is copying a delimiter from another block or from an example instead of reusing the opening delimiter.
 
 **Deferred Execution — Blocks Are Not Tool Calls (CRITICAL):**
 - Blocks do not execute while you are generating. Every block, regardless of kind, is processed only after the current response has completely ended: nothing runs, nothing is fetched, and nothing is modified while you are still writing.
@@ -306,11 +334,40 @@ type Block struct {
 	Body       string
 }
 
-// ParseFirstBlock parses the first complete boundary block from content.
-// An unclosed block (opening marker with no matching end marker at line
-// start) returns a BlockParseError. During streaming, this indicates
-// incomplete output that may be completed by subsequent chunks.
-func ParseFirstBlock(content []byte) (block Block, start int, end int, ok bool, err error) {
+// errPotentialMisplacedOpening marks an ambiguous mid-line opening during
+// streaming. It pauses parsing without becoming a definitive parse error.
+var errPotentialMisplacedOpening = errors.New("potential misplaced opening")
+
+// diagnoseMisplacedOpening classifies a mid-line candidate for ParserState.
+// A complete valid block produces a corrective parse error. An unclosed
+// candidate with a valid header pauses streaming with a sentinel error;
+// malformed candidates remain ordinary content.
+func diagnoseMisplacedOpening(content []byte, r blockParseResult, blockStart int) (blockParseResult, bool) {
+	if r.ok {
+		r.ok = false
+		r.block.Body = ""
+		r.err = &BlockParseError{
+			BlockKind: r.block.Kind,
+			Boundary:  r.block.Boundary,
+			Content:   string(content[blockStart:]),
+			Line:      bytes.Count(content[:blockStart], []byte("\n")) + 1,
+			Reason:    "has an opening marker that is not at the start of a line; move it to a new line",
+		}
+		return r, true
+	}
+	if parseErr, ok := r.err.(*BlockParseError); ok && parseErr.Reason == "" {
+		r.err = errPotentialMisplacedOpening
+		return r, true
+	}
+	return r, false
+}
+
+// parseFirstBlock is ParseFirstBlock with an optional diagnostic mode for
+// ParserState. Diagnostic mode pauses at mid-line candidates so Flush can
+// distinguish complete blocks from ambiguous prose without losing evidence.
+// An optional known-kind predicate disambiguates unclosed bare-kind openings
+// whose delimiter is invalid.
+func parseFirstBlock(content []byte, diagnoseMisplaced bool, knownKinds ...func(string) bool) (block Block, start int, end int, ok bool, err error) {
 	searchFrom := 0
 	for {
 		idx := bytes.Index(content[searchFrom:], []byte(blockOpeningMarker))
@@ -319,31 +376,14 @@ func ParseFirstBlock(content []byte) (block Block, start int, end int, ok bool, 
 		}
 		idx += searchFrom
 
-		// The opening marker must be at the beginning of a line. As a
-		// lenient exception, a marker glued directly after a common
-		// Chinese or English punctuation mark at the end of a prose
-		// sentence is accepted as an opening candidate; see
-		// TheoryOfLenientOpeningMarkers.
-		lenient := false
-		if idx > 0 && content[idx-1] != '\n' {
-			if !precededByPunctuation(content, idx) {
-				searchFrom = idx + len(blockOpeningMarker)
-				continue
-			}
-			lenient = true
+		atLineStart := idx == 0 || content[idx-1] == '\n'
+		lenient := !atLineStart && precededByPunctuation(content, idx)
+		if !atLineStart && !lenient && !diagnoseMisplaced {
+			searchFrom = idx + len(blockOpeningMarker)
+			continue
 		}
 		blockStart := idx
 
-		// Extract the opening line after the marker. When the line
-		// extends to the end of the content (no trailing newline), the
-		// block is necessarily unclosed: the closing marker must be
-		// alone on its own line, which cannot exist after EOF. The line
-		// is still parsed as an opening marker so the truncation is
-		// reported as an unclosed-block error instead of silently
-		// dropping the block as prose. The lenient punctuation-glued
-		// form is the exception: its unclosed result is skipped
-		// silently. See TheoryOfBlockFormat and
-		// TheoryOfLenientOpeningMarkers.
 		lineStart := idx + len(blockOpeningMarker)
 		lineEnd := bytes.IndexByte(content[lineStart:], '\n')
 		if lineEnd == -1 {
@@ -353,10 +393,15 @@ func ParseFirstBlock(content []byte) (block Block, start int, end int, ok bool, 
 		}
 		openingLine := string(content[lineStart:lineEnd])
 
-		// Parse the block in the heredoc-delimited format:
-		// 《DELIMITER <kind ...> ... DELIMITER
-		// See TheoryOfBlockFormat.
-		if r, matched := tryParseBlock(content, openingLine, lineEnd, blockStart); matched {
+		if r, matched := tryParseBlock(content, openingLine, lineEnd, blockStart, knownKinds...); matched {
+			if !atLineStart && !lenient {
+				diagnostic, diagnosed := diagnoseMisplacedOpening(content, r, blockStart)
+				if diagnosed {
+					return diagnostic.block, diagnostic.start, diagnostic.end, diagnostic.ok, diagnostic.err
+				}
+				searchFrom = idx + len(blockOpeningMarker)
+				continue
+			}
 			if lenient && !r.ok {
 				// A lenient opening that never closes, or whose
 				// header is malformed, is regular content, not a
@@ -371,6 +416,17 @@ func ParseFirstBlock(content []byte) (block Block, start int, end int, ok bool, 
 
 		searchFrom = idx + len(blockOpeningMarker)
 	}
+}
+
+// ParseFirstBlock parses the first complete boundary block from content
+// using the strict line-start rule, with the lenient punctuation exception.
+// Mid-line markers otherwise remain regular content; ParserState adds
+// diagnostics for complete mid-line blocks. An unclosed block (opening
+// marker with no matching end marker at line start) returns a
+// BlockParseError. During streaming, this indicates incomplete output that
+// may be completed by subsequent chunks.
+func ParseFirstBlock(content []byte) (block Block, start int, end int, ok bool, err error) {
+	return parseFirstBlock(content, false)
 }
 
 // ParseBlocks parses all complete blocks from content in order. Blocks whose
@@ -419,10 +475,62 @@ func normalizeOpFunctionNameHeader(kind string, attrs map[string]string) (string
 	return "change", attrs
 }
 
-func tryParseBlock(content []byte, openingLine string, lineEnd, blockStart int) (result blockParseResult, matched bool) {
+func tryInvalidDelimiterBlock(content []byte, openingLine string, lineEnd, blockStart int, knownKinds ...func(string) bool) (result blockParseResult, matched bool) {
+	candidate, rest := delimiterCandidate(openingLine)
+	if candidate == "" {
+		return
+	}
+	bodyStart := lineEnd + 1
+	if bodyStart > len(content) {
+		bodyStart = len(content)
+	}
+	_, _, closed := findClosingMarker(content, bodyStart, candidate)
+
+	kind := ""
+	headerValid := true
+	if rest != "" {
+		var valid bool
+		kind, _, valid = parseHeader(rest)
+		headerValid = valid && kind != ""
+		if !headerValid {
+			kind = extractKindName(rest)
+		}
+	}
+	knownBareKind := false
+	if headerValid && kind != "" && len(knownKinds) > 0 && knownKinds[0] != nil {
+		knownBareKind = knownKinds[0](kind)
+	}
+	explicitHeader := strings.Contains(rest, ":")
+	if !closed && !explicitHeader && !knownBareKind {
+		return
+	}
+
+	matched = true
+	result.block.Kind = kind
+	result.block.Boundary = candidate
+	result.start = blockStart
+	result.end = lineEnd + 1
+	if result.end > len(content) {
+		result.end = len(content)
+	}
+	reason := "has an invalid delimiter; expected exactly two Han characters"
+	if !headerValid {
+		reason = "has an invalid delimiter and an invalid or incomplete header; expected exactly two Han characters and a valid kind header"
+	}
+	result.err = &BlockParseError{
+		BlockKind: kind,
+		Boundary:  candidate,
+		Content:   string(content[blockStart:]),
+		Line:      bytes.Count(content[:blockStart], []byte("\n")) + 1,
+		Reason:    reason,
+	}
+	return
+}
+
+func tryParseBlock(content []byte, openingLine string, lineEnd, blockStart int, knownKinds ...func(string) bool) (result blockParseResult, matched bool) {
 	delimiter := extractDelimiter(openingLine)
 	if delimiter == "" {
-		return
+		return tryInvalidDelimiterBlock(content, openingLine, lineEnd, blockStart, knownKinds...)
 	}
 	trimmedOpeningLine := strings.TrimSpace(openingLine)
 	rest := strings.TrimSpace(trimmedOpeningLine[len(delimiter):])
@@ -679,21 +787,32 @@ const (
 	lenientClosingSuffix = "》"
 )
 
+// delimiterCandidate splits an opening line at the first whitespace or
+// open parenthesis: the raw delimiter text before it, and the trimmed
+// remainder after it. No validity check is applied — extractDelimiter
+// adds the two-Han-character requirement, and tryInvalidDelimiterBlock
+// reports a candidate that fails it. See TheoryOfBlockFormat.
+func delimiterCandidate(s string) (candidate, rest string) {
+	s = strings.TrimSpace(s)
+	candidate = s
+	for i, r := range s {
+		if r == ' ' || r == '\t' || r == '(' {
+			candidate = s[:i]
+			break
+		}
+	}
+	rest = strings.TrimSpace(s[len(candidate):])
+	return candidate, rest
+}
+
 // extractDelimiter extracts the delimiter from an opening marker line: the
 // text from the start of the trimmed line up to the first whitespace or
 // '(', whichever comes first. The delimiter must be exactly two Unicode
 // Han characters; any other length or non-Han character returns an empty
 // string.
 func extractDelimiter(s string) string {
-	s = strings.TrimSpace(s)
-	delimiter := s
-	for i, r := range s {
-		if r == ' ' || r == '\t' || r == '(' {
-			delimiter = s[:i]
-			break
-		}
-	}
-	runes := []rune(delimiter)
+	candidate, _ := delimiterCandidate(s)
+	runes := []rune(candidate)
 	if len(runes) != 2 {
 		return ""
 	}
@@ -702,7 +821,7 @@ func extractDelimiter(s string) string {
 			return ""
 		}
 	}
-	return delimiter
+	return candidate
 }
 
 // maxParseErrorContentLength caps the amount of block content included in a
@@ -740,16 +859,18 @@ func truncateParseErrorContent(content string) string {
 		content[tailStart:]
 }
 
-// BlockParseError is returned by ParseFirstBlock for malformed heredoc
-// blocks: an unclosed block (an opening marker with no matching closing
-// delimiter line) or a block whose opening tag is invalid or incomplete.
-// During streaming this may indicate incomplete output rather than a
-// definitive error. The Content field holds the full text from the opening
-// marker to the end of the available content, providing context for
-// debugging. The Line field holds the 1-based line number of the opening
-// marker in the content. The Reason field distinguishes malformed opening
-// tags from unclosed blocks. The Error message truncates large content to
-// keep the feedback bounded; the full content remains available in this
+// BlockParseError reports malformed heredoc blocks: an unclosed block (an
+// opening marker with no matching closing delimiter line), a block whose
+// opening tag is invalid or incomplete, or a block-like opening whose
+// delimiter is invalid. ParserState also uses it for a complete block whose
+// opening marker is not at the start of a line. During streaming this may
+// indicate incomplete output rather than a definitive error. The Content
+// field holds the full text from the opening marker to the end of the
+// available content, providing context for debugging. The Line field holds
+// the 1-based line number of the opening marker in the content. The Reason
+// field distinguishes malformed opening tags, delimiters, and marker
+// placement from unclosed blocks. The Error message truncates large content
+// to keep the feedback bounded; the full content remains available in this
 // field. The Hints field lists body lines where the delimiter appears with
 // leading or trailing text — the most likely cause of an unclosed block,
 // because the closing line must be the delimiter alone.

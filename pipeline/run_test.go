@@ -203,6 +203,129 @@ func TestRunParseErrorCorrection(t *testing.T) {
 	})
 }
 
+func TestRunInvalidDelimiterCorrection(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendPhaseWithFlush("《DELIM1 change:?op=MODIFY&target=Foo&file-path=%2Ftest.go\nfunc Foo() {}\nDELIM1\n")
+			}
+			return appendPhaseWithFlush("《龘靐 summary\nDone.\n龘靐\n")
+		}
+
+		result, err := runOnce(run, RunOptions{
+			Generator:    nil,
+			InitialState: generators.NewPrompts("", nil),
+			Components:   nil,
+			PhaseBuilder: phaseBuilder,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 rounds (1 invalid-delimiter correction round), got %d", callCount)
+		}
+
+		foundFeedback := false
+		for c := range result.FinalState.Contents() {
+			if c.Role != generators.RoleUser {
+				continue
+			}
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok && strings.Contains(string(text), "invalid delimiter") {
+					foundFeedback = true
+				}
+			}
+		}
+		if !foundFeedback {
+			t.Fatal("expected invalid-delimiter feedback in state")
+		}
+	})
+}
+
+func TestRunUnclosedInvalidDelimiterWithExplicitKindCorrection(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendPhaseWithFlush("《DELIM1 summary:\n- done\n")
+			}
+			return appendPhaseWithFlush("《龘靐 summary\nDone.\n龘靐\n")
+		}
+
+		result, err := runOnce(run, RunOptions{
+			Generator:    nil,
+			InitialState: generators.NewPrompts("", nil),
+			Components:   nil,
+			PhaseBuilder: phaseBuilder,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 rounds, got %d", callCount)
+		}
+
+		foundFeedback := false
+		for c := range result.FinalState.Contents() {
+			if c.Role != generators.RoleUser {
+				continue
+			}
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok && strings.Contains(string(text), "invalid delimiter") {
+					foundFeedback = true
+				}
+			}
+		}
+		if !foundFeedback {
+			t.Fatal("expected invalid-delimiter feedback in state")
+		}
+	})
+}
+
+func TestRunMisplacedOpeningCorrection(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendPhaseWithFlush("prose 《龘靐 change:?op=MODIFY&target=Foo&file-path=%2Ftest.go\nfunc Foo() {}\n龘靐\n")
+			}
+			return appendPhaseWithFlush("《龘靐 summary\nDone.\n龘靐\n")
+		}
+
+		result, err := runOnce(run, RunOptions{
+			Generator:    nil,
+			InitialState: generators.NewPrompts("", nil),
+			Components:   nil,
+			PhaseBuilder: phaseBuilder,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 rounds (1 misplaced-opening correction round), got %d", callCount)
+		}
+
+		foundFeedback := false
+		for c := range result.FinalState.Contents() {
+			if c.Role != generators.RoleUser {
+				continue
+			}
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok && strings.Contains(string(text), "not at the start of a line") {
+					foundFeedback = true
+				}
+			}
+		}
+		if !foundFeedback {
+			t.Fatal("expected misplaced-opening feedback in state")
+		}
+	})
+}
+
 func TestRunParseErrorCorrectionBound(t *testing.T) {
 	withRun(t, func(run Run) {
 		callCount := 0
@@ -825,6 +948,62 @@ func TestRunRetryOnMissingCompletion(t *testing.T) {
 		}
 		if callCount != 2 {
 			t.Fatalf("expected 2 calls (retry once), got %d", callCount)
+		}
+	})
+}
+
+func TestRunMissingSummaryRetryIncludesParseErrorFeedback(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendPhaseWithFlush("《龘靐 change(op=\"MODIFY\", target=\"Foo\", file-path=\"/test.go\")\nfunc Foo() {}\n")
+			}
+			return appendPhaseWithFlush("《贞观 summary\nDone.\n贞观\n")
+		}
+
+		result, err := runOnce(run, RunOptions{
+			Generator:                nil,
+			InitialState:             generators.NewPrompts("", nil),
+			Components:               nil,
+			PhaseBuilder:             phaseBuilder,
+			RetryOnMissingCompletion: true,
+			MaxRetries:               1,
+			Handoff: func(text string) (*Handoff, error) {
+				return &Handoff{Summary: "summary", Prompt: "retry prompt"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 calls, got %d", callCount)
+		}
+
+		foundFeedback := false
+		for c := range result.FinalState.Contents() {
+			if c.Role != generators.RoleUser {
+				continue
+			}
+			for _, p := range c.Parts {
+				text, ok := p.(generators.Text)
+				if !ok || strings.Contains(string(text), "[Session tree]") {
+					continue
+				}
+				if strings.Contains(string(text), "could not be parsed") {
+					foundFeedback = true
+					if strings.Contains(string(text), "Re-emit ONLY") {
+						t.Fatal("parse error feedback contradicts the discarded-attempt retry instructions")
+					}
+					if !strings.Contains(string(text), "whole attempt was discarded") {
+						t.Fatal("parse error feedback does not state the discarded-attempt re-emission rule")
+					}
+				}
+			}
+		}
+		if !foundFeedback {
+			t.Fatal("expected parse error feedback in the missing-summary retry")
 		}
 	})
 }

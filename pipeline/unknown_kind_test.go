@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reusee/tai/blocks"
 	"github.com/reusee/tai/components"
 	"github.com/reusee/tai/generators"
 )
@@ -66,6 +67,49 @@ func TestRunUnknownBlockKindFeedback(t *testing.T) {
 		}
 		if !foundRemaining {
 			t.Fatal("expected the unknown-kind block to remain in RemainingBlocks")
+		}
+	})
+}
+
+func TestRunKnownKindInvalidDelimiterCorrection(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendPhaseWithFlush("《DELIM1 summary\n- done\n")
+			}
+			return appendPhaseWithFlush("《崇禎 summary\nDone.\n崇禎\n")
+		}
+		comps := components.ComponentSet{
+			{Kind: "summary", PromptSection: "summary prompt"},
+		}
+		result, err := runOnce(run, RunOptions{
+			Generator:       nil,
+			InitialState:    generators.NewPrompts("", nil),
+			Components:      comps,
+			PhaseBuilder:    phaseBuilder,
+			KnownBlockKinds: comps.KnownKinds(),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 rounds (1 invalid-delimiter correction round), got %d", callCount)
+		}
+		foundFeedback := false
+		for c := range result.FinalState.Contents() {
+			if c.Role != generators.RoleUser {
+				continue
+			}
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok && strings.Contains(string(text), "invalid delimiter") {
+					foundFeedback = true
+				}
+			}
+		}
+		if !foundFeedback {
+			t.Fatal("expected invalid-delimiter feedback for a known bare kind")
 		}
 	})
 }
@@ -134,6 +178,17 @@ func TestRunUnknownBlockKindKnownPasses(t *testing.T) {
 	})
 }
 
+func TestLoopStateUnprocessedBlocksFiltersKnownKinds(t *testing.T) {
+	remaining := []blocks.Block{{Kind: "done"}, {Kind: "change"}, {Kind: "mystery"}}
+	ls := &loopState{opts: RunOptions{
+		KnownBlockKinds: func(kind string) bool { return kind == "done" || kind == "change" },
+	}}
+	got := ls.unprocessedBlocks(remaining)
+	if len(got) != 1 || got[0].Kind != "mystery" {
+		t.Fatalf("expected only mystery to be unprocessed, got %v", got)
+	}
+}
+
 // TestRunUnknownBlockKindBudgetExhausted verifies that the shared
 // correction budget bounds the feedback: after the budget is spent, an
 // unavailable kind no longer schedules a generation and the run ends
@@ -164,6 +219,9 @@ func TestRunUnknownBlockKindBudgetExhausted(t *testing.T) {
 		}
 		if len(result.RemainingBlocks) != maxParseErrorCorrections+1 {
 			t.Fatalf("expected %d remaining blocks, got %d", maxParseErrorCorrections+1, len(result.RemainingBlocks))
+		}
+		if len(result.UnprocessedBlocks) != maxParseErrorCorrections+1 {
+			t.Fatalf("expected %d unprocessed blocks, got %d", maxParseErrorCorrections+1, len(result.UnprocessedBlocks))
 		}
 	})
 }

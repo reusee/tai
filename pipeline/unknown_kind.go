@@ -36,18 +36,27 @@ The correction shares the parse-error budget and reset semantics
 unprocessable blocks, reset only by a generation with none, so a
 persistently mis-emitting model cannot loop corrections indefinitely.
 Beyond the budget the unknown-kind blocks are not fed back; they stay
-in Result.RemainingBlocks as before.
+in Result.RemainingBlocks and are also recorded in
+Result.UnprocessedBlocks, so unattended callers can distinguish
+unavailable kinds from known kinds delivered outside the component loop.
+
+The same detection runs before a missing-summary retry discards an
+attempt, so the retry does not erase the only report of an unavailable
+kind. That path shares the same budget and does not repeat the decision
+on the successful-attempt path.
 `
 
-// unknownKindBlocks returns the collected blocks whose kind is not
-// processable in this session according to knownKinds. Summary blocks
-// are extracted before this check, so the summary kind never reaches the
-// predicate; a kindless block (empty Kind) is unavailable by
-// construction — no component declares an empty kind — and is reported.
-// See TheoryOfUnknownBlockKinds.
-func unknownKindBlocks(collected []blocks.Block, knownKinds func(kind string) bool) []blocks.Block {
+// unknownKindBlocks returns the blocks whose kind is not processable in
+// this session according to knownKinds. The same filter serves the
+// collected-block correction check and the remaining-block result
+// classification (Result.UnprocessedBlocks). Summary blocks are extracted
+// before the correction check, so the summary kind never reaches the
+// predicate; a kindless block (empty Kind) is unavailable by construction —
+// no component declares an empty kind — and is reported. See
+// TheoryOfUnknownBlockKinds.
+func unknownKindBlocks(candidates []blocks.Block, knownKinds func(kind string) bool) []blocks.Block {
 	var unknown []blocks.Block
-	for _, block := range collected {
+	for _, block := range candidates {
 		if !knownKinds(block.Kind) {
 			unknown = append(unknown, block)
 		}
@@ -82,6 +91,27 @@ func decideBlockCorrectionFeedback(
 	skipOnAttemptStart bool,
 	uncorrected []*blocks.BlockParseError,
 ) {
+	return decideBlockCorrectionFeedbackForAttempt(
+		generationParseErrors, unknownKinds, namingErrs, correctionCount, false,
+	)
+}
+
+// decideBlockCorrectionFeedbackForAttempt is the shared correction
+// decision. discardedAttempt selects the re-emission rule for a retry
+// that discards the whole attempt; the ordinary path keeps the warning
+// against re-emitting blocks that were already applied.
+func decideBlockCorrectionFeedbackForAttempt(
+	generationParseErrors []*blocks.BlockParseError,
+	unknownKinds []blocks.Block,
+	namingErrs []string,
+	correctionCount int,
+	discardedAttempt bool,
+) (
+	feedback []generators.Part,
+	correctionCountOut int,
+	skipOnAttemptStart bool,
+	uncorrected []*blocks.BlockParseError,
+) {
 	if len(generationParseErrors) == 0 && len(unknownKinds) == 0 && len(namingErrs) == 0 {
 		return nil, 0, false, nil
 	}
@@ -89,7 +119,11 @@ func decideBlockCorrectionFeedback(
 		correctionCount++
 		var parts []generators.Part
 		if len(generationParseErrors) > 0 {
-			parts = append(parts, generators.Text(formatParseErrors(generationParseErrors, correctionCount, maxParseErrorCorrections)))
+			if discardedAttempt {
+				parts = append(parts, generators.Text(formatDiscardedAttemptParseErrors(generationParseErrors, correctionCount, maxParseErrorCorrections)))
+			} else {
+				parts = append(parts, generators.Text(formatParseErrors(generationParseErrors, correctionCount, maxParseErrorCorrections)))
+			}
 		}
 		if len(unknownKinds) > 0 {
 			parts = append(parts, generators.Text(formatUnknownKindFeedback(unknownKinds, correctionCount, maxParseErrorCorrections)))
@@ -100,6 +134,33 @@ func decideBlockCorrectionFeedback(
 		return parts, correctionCount, true, nil
 	}
 	return nil, correctionCount, false, generationParseErrors
+}
+
+// retryBlockCorrectionFeedback reports unprocessable output before a
+// missing-summary retry discards the attempt. Without this call, the retry
+// resets generationParseErrors and the model receives only the missing-
+// summary notice, so it never learns which blocks failed. The shared
+// correction budget and uncorrected-error record are updated here; the
+// successful-attempt path does not run for the discarded attempt, so the
+// same errors are not decided twice. skipOnAttemptStart is deliberately
+// unused: every retry resets per-attempt state, unlike the first attempt
+// of a later generation after a successful attempt. The discarded-attempt
+// mode keeps the re-emission instruction consistent with the retry notice.
+// See TheoryOfLoops and TheoryOfUnknownBlockKinds.
+func (ls *loopState) retryBlockCorrectionFeedback(parseErrors []*blocks.BlockParseError, collected []blocks.Block) []generators.Part {
+	var unknown []blocks.Block
+	if ls.opts.KnownBlockKinds != nil {
+		unknown = unknownKindBlocks(collected, ls.opts.KnownBlockKinds)
+	}
+	if len(parseErrors) == 0 && len(unknown) == 0 {
+		return nil
+	}
+	parts, count, _, uncorrected := decideBlockCorrectionFeedbackForAttempt(
+		parseErrors, unknown, nil, ls.parseErrorCorrections, true,
+	)
+	ls.parseErrorCorrections = count
+	ls.uncorrectedParseErrors = appendUncorrectedParseErrors(ls.uncorrectedParseErrors, uncorrected)
+	return parts
 }
 
 // formatNamingErrors formats session-tree naming errors (duplicate node

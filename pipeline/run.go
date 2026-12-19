@@ -153,6 +153,13 @@ shows truncation — states the attempt number, and instructs the model to
 re-emit every block it intends to take effect together with the summary
 block, because the failed attempt's blocks were discarded.
 
+A missing-summary retry that discards an attempt also reports that
+attempt's parse errors and unavailable kinds, subject to the shared
+correction budget. Its parse-error notice follows the retry's
+re-emit-every-intended-block rule; the ordinary correction path keeps
+its warning against re-emitting applied blocks. The discarded attempt
+is not decided a second time.
+
 When the retry budget is exhausted and the final attempt still lacks a
 summary block, the loop synthesizes a summary from the generation's
 output and appends it to the state as a summary block, so the generation
@@ -934,6 +941,7 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 		retryParts := []generators.Part{
 			generators.Text(fmt.Sprintf(prefixTemplate, retry+1, ls.maxRetries)),
 		}
+		retryParts = append(retryParts, ls.retryBlockCorrectionFeedback(generationParseErrors, collectedBlocks)...)
 		if retryPrompt != "" {
 			retryParts = append(retryParts, generators.Text(retryPrompt))
 		}
@@ -1196,8 +1204,8 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 		continueReason := buildContinueReason(triggeredKinds,
 			len(generationParseErrors) > 0,
 			len(unknownKinds) > 0)
-		// The feedback closes with the session tree outline, so
-		// the model sees the session's structure. See
+		// The feedback closes with the session tree outline, so the
+		// model sees the session's structure. See
 		// TheoryOfSessionTree.
 		combinedParts = append(combinedParts, treeOutlinePart(ls.sessionTree, ls.sessionParent()))
 		if len(combinedParts) > 0 {
@@ -1441,6 +1449,7 @@ func (ls *loopState) finishWithError(err error, finalState generators.State) {
 	ls.writePendingUserInputs(ls.sessionParent())
 	ls.result.FinalState = finalState
 	ls.result.RemainingBlocks = ls.remainingBlocks
+	ls.result.UnprocessedBlocks = ls.unprocessedBlocks(ls.remainingBlocks)
 	ls.result.ParseErrors = ls.uncorrectedParseErrors
 	ls.runErr = err
 	// The sink's remaining events (e.g., the failing request's API
@@ -1467,6 +1476,16 @@ func (ls *loopState) finishWithError(err error, finalState generators.State) {
 	ls.emitTerminalTree(err)
 }
 
+// unprocessedBlocks returns the remaining blocks whose kinds the session
+// cannot process. A nil predicate trusts every collected block, so it
+// returns nil.
+func (ls *loopState) unprocessedBlocks(remaining []blocks.Block) []blocks.Block {
+	if ls.opts.KnownBlockKinds == nil {
+		return nil
+	}
+	return unknownKindBlocks(remaining, ls.opts.KnownBlockKinds)
+}
+
 // finish fills the result with the final state and ends the run without
 // an error. User-prompt inputs still queued — a feedback or idle input
 // no attempt consumed because the run ended — join the session parent,
@@ -1478,6 +1497,7 @@ func (ls *loopState) finish(finalState generators.State, finalBlocks []blocks.Bl
 	ls.writePendingUserInputs(ls.sessionParent())
 	ls.result.FinalState = finalState
 	ls.result.RemainingBlocks = finalBlocks
+	ls.result.UnprocessedBlocks = ls.unprocessedBlocks(finalBlocks)
 	ls.result.ParseErrors = ls.uncorrectedParseErrors
 	// The result carries the run's final session tree so callers
 	// outside the loop can extract subtree projections from it. See
@@ -1617,6 +1637,28 @@ type RunOptions struct {
 	OnIdle IdleHandler
 }
 
+// knownKindsPhaseBuilder configures the streaming ParserState with the
+// session's known block kinds before the first phase appends model output.
+// runGeneration passes an exact *blocks.ParserState to the first phase;
+// AppendContent and Flush preserve the predicate in all later states.
+func knownKindsPhaseBuilder(builder func(generators.Generator) generators.Phase, known func(string) bool) func(generators.Generator) generators.Phase {
+	if builder == nil || known == nil {
+		return builder
+	}
+	return func(generator generators.Generator) generators.Phase {
+		phase := builder(generator)
+		if phase == nil {
+			return nil
+		}
+		return func(ctx context.Context, state generators.State) (generators.Phase, generators.State, error) {
+			if parser, ok := state.(*blocks.ParserState); ok {
+				state = parser.WithKnownKinds(known)
+			}
+			return phase(ctx, state)
+		}
+	}
+}
+
 // formatHandoffPrompt formats the retry user prompt with the handoff content.
 // See TheoryOfHandoff.
 func formatHandoffPrompt(retryPrompt string, attempt, maxAttempts int) string {
@@ -1649,16 +1691,23 @@ type Result struct {
 	FinalState generators.State
 	// RemainingBlocks are blocks not matched by any component.
 	RemainingBlocks []blocks.Block
+	// UnprocessedBlocks is the subset of RemainingBlocks whose kinds the
+	// session's KnownBlockKinds predicate rejects. Known kinds left for
+	// delivery outside the component loop, such as dry-run change blocks,
+	// are not failures. Like RemainingBlocks, this list accumulates across
+	// generations, so goal mode requires a fresh clean result before
+	// accepting done.
+	UnprocessedBlocks []blocks.Block
 	// ParseErrors lists blocks that could not be parsed and were not
 	// corrected within the maxParseErrorCorrections correction budget.
 	// In unattended operation, callers (e.g., the goal runner) can
 	// inspect this to detect silent change loss from persistently
 	// malformed model output. See TheoryOfLoops.
 	ParseErrors []*blocks.BlockParseError
-	// SessionTree is the run's final session tree: every operation of
-	// the run — inputs, responses, summaries, blocks, results, errors
-	// — is a node, and callers outside the loop extract subtree
-	// projections from it. See TheoryOfSessionTree.
+	// SessionTree is the run's final session tree: every operation of the
+	// run — inputs, responses, summaries, blocks, results, errors, —
+	// is a node, and callers outside the loop extract subtree projections
+	// from it. See TheoryOfSessionTree.
 	SessionTree *tree.Tree
 	// Diffs are the session diffs of all changes applied through the
 	// in-memory file store during this run. The goal runner carries
@@ -1735,6 +1784,10 @@ func (Module) Run(
 		if result == nil {
 			result = &Result{}
 		}
+		// The streaming parser uses the same kind membership test as
+		// unknown-kind correction, so a malformed opening for a known
+		// kind produces feedback instead of disappearing into prose.
+		opts.PhaseBuilder = knownKindsPhaseBuilder(opts.PhaseBuilder, opts.KnownBlockKinds)
 		// The first-attempt policy belongs to goal loops: the scope's
 		// GoalLoop is positive inside a goal loop and zero otherwise,
 		// so an attended session keeps the ordinary recovery paths.
@@ -1789,9 +1842,9 @@ func (Module) Run(
 				// sink is attached to the run's tree before the first
 				// write, so every operation of the run is one session's
 				// operation stream, and the session ends with the run's
-				// terminal error. A continued run leaves session
-				// ownership to the runner, which attached the sink and
-				// opened the session before the loop. See
+				// terminal error. A continued run leaves session ownership
+				// to the runner, which attached the sink and opened the
+				// session before the loop. See
 				// records.TheoryOfInteractionRecording and
 				// TheoryOfGoalMode.
 				if recorder != nil && recorder.Enabled() {
@@ -1976,6 +2029,22 @@ func formatParseErrors(errors []*blocks.BlockParseError, attempt, maxAttempts in
 	sb.WriteString("[System note: The following blocks in your previous output could not be parsed and were not applied. Re-emit ONLY the corrected versions of these blocks. Do NOT re-emit any other blocks — they were applied successfully and re-emitting them would duplicate changes. ")
 	fmt.Fprintf(&sb, "This is correction attempt %d of %d; if the corrected blocks remain malformed after the final attempt, they will be silently dropped. ", attempt, maxAttempts)
 	sb.WriteString("After re-emitting the corrected blocks, CONTINUE the original task exactly where it stopped before the malformed blocks: the correction is not the completion of the task. Then end your response with a summary block.]\n\n")
+	for _, parseErr := range errors {
+		sb.WriteString(parseErr.Error())
+		sb.WriteString("\n\n")
+	}
+	return sb.String()
+}
+
+// formatDiscardedAttemptParseErrors formats parse errors for a retry that
+// discards the whole attempt. Unlike an ordinary correction round, the
+// retry requires every intended block to be re-emitted, so this message
+// does not claim that the other blocks were applied successfully.
+func formatDiscardedAttemptParseErrors(errors []*blocks.BlockParseError, attempt, maxAttempts int) string {
+	var sb strings.Builder
+	sb.WriteString("[System note: The following blocks in your previous output could not be parsed. The whole attempt was discarded, so re-emit every block you intend to take effect, including corrected versions of these blocks. ")
+	fmt.Fprintf(&sb, "This is correction attempt %d of %d; if the corrected blocks remain malformed after the final attempt, they will be silently dropped. ", attempt, maxAttempts)
+	sb.WriteString("After re-emitting the required blocks, CONTINUE the original task exactly where it stopped: the correction is not the completion of the task. Then end your response with a summary block.]\n\n")
 	for _, parseErr := range errors {
 		sb.WriteString(parseErr.Error())
 		sb.WriteString("\n\n")

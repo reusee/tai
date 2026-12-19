@@ -12,46 +12,54 @@ import (
 func TestParseFirstBlockRejectsNonHanDelimiter(t *testing.T) {
 	content := []byte("《DELIM1 change:?op=MODIFY&target=Foo&file-path=%2Ftest.go\nfunc Foo() {}\nDELIM1\n")
 	_, _, _, ok, err := ParseFirstBlock(content)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected error for non-Han delimiter on a block-like opening")
 	}
 	if ok {
-		t.Fatal("expected no block for non-Han delimiter")
+		t.Fatal("expected no valid block for non-Han delimiter")
+	}
+	e, isParseErr := err.(*BlockParseError)
+	if !isParseErr {
+		t.Fatalf("expected BlockParseError, got %T: %v", err, err)
+	}
+	if e.BlockKind != "change" || e.Boundary != "DELIM1" || e.Reason == "" {
+		t.Fatalf("unexpected parse error: %+v", e)
 	}
 
 	content2 := []byte("《DELIM1 change:?op=MODIFY&target=Foo&file-path=%2Ftest.go\nfunc Foo() {}\nDELIM1\n《龘靐 change:?op=MODIFY&target=Bar&file-path=%2Ftest.go\nfunc Bar() {}\n龘靐\n")
-	block, _, _, ok, err := ParseFirstBlock(content2)
+	blocks, err := ParseBlocks(content2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !ok {
-		t.Fatal("expected block with Han delimiter after skipping non-Han delimiter")
-	}
-	if block.Boundary != "龘靐" {
-		t.Fatalf("expected boundary 龘靐, got %s", block.Boundary)
+	if len(blocks) != 1 || blocks[0].Boundary != "龘靐" {
+		t.Fatalf("expected the later valid block after the malformed one, got %+v", blocks)
 	}
 }
 
 func TestParseFirstBlockRejectsThreeCharDelimiter(t *testing.T) {
 	content := []byte("《徕珑龘 change:?op=MODIFY&target=Foo&file-path=%2Ftest.go\nfunc Foo() {}\n徕珑龘\n")
 	_, _, _, ok, err := ParseFirstBlock(content)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected error for three-character delimiter on a block-like opening")
 	}
 	if ok {
-		t.Fatal("expected no block for three-character Han delimiter")
+		t.Fatal("expected no valid block for three-character delimiter")
+	}
+	e, isParseErr := err.(*BlockParseError)
+	if !isParseErr {
+		t.Fatalf("expected BlockParseError, got %T: %v", err, err)
+	}
+	if e.BlockKind != "change" || e.Boundary != "徕珑龘" || e.Reason == "" {
+		t.Fatalf("unexpected parse error: %+v", e)
 	}
 
 	content2 := []byte("《徕珑龘 change:?op=MODIFY&target=Foo&file-path=%2Ftest.go\nfunc Foo() {}\n徕珑龘\n《龘靐 change:?op=MODIFY&target=Bar&file-path=%2Ftest.go\nfunc Bar() {}\n龘靐\n")
-	block, _, _, ok, err := ParseFirstBlock(content2)
+	blocks, err := ParseBlocks(content2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !ok {
-		t.Fatal("expected block with two-character delimiter after skipping three-character delimiter")
-	}
-	if block.Boundary != "龘靐" {
-		t.Fatalf("expected boundary 龘靐, got %s", block.Boundary)
+	if len(blocks) != 1 || blocks[0].Boundary != "龘靐" {
+		t.Fatalf("expected the later valid block after the malformed one, got %+v", blocks)
 	}
 }
 

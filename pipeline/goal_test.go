@@ -394,6 +394,65 @@ func TestRunGoalParseErrorsOverturnDoneDeclaration(t *testing.T) {
 	}
 }
 
+func TestRunGoalUnprocessedBlockOverturnsDoneDeclaration(t *testing.T) {
+	calls := 0
+	var feedbacks []GoalFeedback
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: &bytes.Buffer{},
+		Generate: func(ctx context.Context, _ int, feedback GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			feedbacks = append(feedbacks, feedback)
+			if calls == 1 {
+				return Result{
+					RemainingBlocks:   []blocks.Block{{Kind: "done"}, {Kind: "mystery"}},
+					UnprocessedBlocks: []blocks.Block{{Kind: "mystery"}},
+				}, nil, nil
+			}
+			return doneResult(), nil, nil
+		},
+	})
+	if calls < 2 {
+		t.Fatalf("expected a correction loop before completion, got %d loop(s)", calls)
+	}
+	if !strings.Contains(string(feedbacks[1]), "not processed") {
+		t.Fatalf("second loop feedback should mention unprocessed blocks, got %q", feedbacks[1])
+	}
+	if !result.Achieved {
+		t.Fatal("expected a later clean done loop to achieve the goal")
+	}
+}
+
+func TestRunGoalUnprocessedBlockWithoutDoneGetsFeedback(t *testing.T) {
+	calls := 0
+	var feedbacks []GoalFeedback
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: &bytes.Buffer{},
+		Generate: func(_ context.Context, _ int, feedback GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			feedbacks = append(feedbacks, feedback)
+			if calls == 1 {
+				return Result{
+					RemainingBlocks:   []blocks.Block{{Kind: "mystery"}},
+					UnprocessedBlocks: []blocks.Block{{Kind: "mystery"}},
+				}, nil, nil
+			}
+			return doneResult(), nil, nil
+		},
+	})
+	if len(feedbacks) < 2 {
+		t.Fatalf("expected a correction loop, got %d loop(s)", len(feedbacks))
+	}
+	if !strings.Contains(string(feedbacks[1]), "not processed") {
+		t.Fatalf("feedback should mention unprocessed blocks, got %q", feedbacks[1])
+	}
+	if !strings.Contains(string(feedbacks[1]), "mystery") {
+		t.Fatalf("feedback should name the unavailable kind, got %q", feedbacks[1])
+	}
+	if !result.Achieved {
+		t.Fatal("expected a later clean done loop to achieve the goal")
+	}
+}
+
 func TestRunGoalChangeFreeLoopWithoutDoneContinues(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback
@@ -464,6 +523,26 @@ func TestRunGoalVerifiesCorrectionsUntilChangeFreeDone(t *testing.T) {
 	}
 	if feedbacks[3] != "" {
 		t.Fatalf("the fresh run's feedback = %q, want empty", feedbacks[3])
+	}
+}
+
+func TestRunGoalDryRunChangeDoesNotBlockDone(t *testing.T) {
+	calls := 0
+	result := RunGoal(context.Background(), GoalOptions{
+		Output: &bytes.Buffer{},
+		Generate: func(_ context.Context, _ int, _ GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			if calls == 1 {
+				return Result{RemainingBlocks: []blocks.Block{{Kind: "done"}, {Kind: "change"}}}, nil, nil
+			}
+			return doneResult(), nil, nil
+		},
+	})
+	if calls != 1 {
+		t.Fatalf("expected dry-run change blocks not to block done, got %d loop(s)", calls)
+	}
+	if !result.Achieved {
+		t.Fatal("expected the dry-run delivery to achieve the goal")
 	}
 }
 

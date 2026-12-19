@@ -27,7 +27,8 @@ rollback and retry: the pre-generation State is unaffected by a failed attempt, 
 retrying starts from a clean snapshot. Because blocks are managed externally by
 the caller (via the handler closure), rollback consistency is achieved by resetting
 the external block collection alongside other external state (e.g., MemoryStore) in
-the retry callback.
+the retry callback. The optional known-kind predicate is parsing configuration,
+so every derived state preserves it across AppendContent and Flush.
 
 The parser is incremental: each AppendContent call appends new text to the buffer
 and re-attempts to parse complete blocks. A block is only complete when a matching
@@ -56,30 +57,33 @@ correctly regardless of what follows it on the opening line.
 `
 
 const TheoryOfParseErrorCollection = `
-Parse errors — blocks whose header is malformed or whose closing delimiter is
-missing or malformed — are collected during streaming rather than treated as fatal
-generation errors. A block that cannot be parsed is malformed or truncated model
-output, not a system failure: the model may correct it given the right feedback.
-Collecting the error with the block kind, boundary, line number, partial content,
-and collision hints and feeding it back as user content in the next round gives the
-model a concrete target for self-correction, while successfully parsed blocks
-continue to be processed normally. A line with a valid two-character Han delimiter
-followed by an invalid or incomplete header is a malformed block, not
-prose: the delimiter marks the line as an intended block opening, so the model must
-be told what went wrong rather than having its intended block silently dropped.
-Complete blocks that follow a malformed block in the same buffer are not reachable
-during AppendContent, because the parser stops at the first malformed block; Flush
-handles them so valid blocks are never lost because a preceding block was malformed.
-This self-healing capability is especially important in unattended tasks where no
-human is available to intervene.
+Parse errors — blocks whose opening marker, delimiter, or header is malformed,
+or whose closing delimiter is missing or malformed — are collected during
+streaming rather than treated as fatal generation errors. A block that cannot
+be parsed is malformed or truncated model output, not a system failure: the
+model may correct it given the right feedback. Collecting the error with the
+block kind, boundary, line number, partial content, and collision hints and
+feeding it back as user content in the next round gives the model a concrete
+target for self-correction, while successfully parsed blocks continue to be
+processed normally. A line with a valid two-character Han delimiter followed
+by an invalid or incomplete header is a malformed block, not prose: the
+delimiter marks the line as an intended block opening, so the model must be
+told what went wrong rather than having its intended block silently dropped.
+Misplaced-opening diagnostics follow the complete-block evidence rule in
+TheoryOfBlockFormat; ambiguous fragments never enter ParseErrors. Complete
+blocks that follow a malformed block in the same buffer are not reachable
+during AppendContent, because the parser stops at the first malformed block;
+Flush handles them so valid blocks are never lost because a preceding block
+was malformed. This self-healing capability is especially important in
+unattended tasks where no human is available to intervene.
 
 The correction budget is cumulative per run: the loop (see TheoryOfLoops) feeds
 parse errors back only for a bounded number of rounds since the last clean round,
 and the feedback states the attempt number so the model knows when it is on its
 final attempt. When the budget is exhausted, feedback stops and the uncorrected
-parse errors are surfaced via pipeline.Result.ParseErrors, so a persistently malformed
-model cannot restart the correction cycle indefinitely and unattended callers can
-detect silent change loss.
+parse errors are surfaced via pipeline.Result.ParseErrors, so a persistently
+malformed model cannot restart the correction cycle indefinitely and unattended
+callers can detect silent change loss.
 
 The partial content included in the error message is truncated when the block body
 is large: a malformed block can contain an arbitrarily large body (e.g., a model
@@ -104,7 +108,28 @@ type ParserState struct {
 	upstream    generators.State
 	buf         []byte
 	handler     BlockHandler
+	knownKinds  func(string) bool
 	parseErrors []*BlockParseError
+}
+
+// derive returns the next immutable ParserState while preserving the
+// session's parsing configuration.
+func (s *ParserState) derive(upstream generators.State, buf []byte, parseErrors []*BlockParseError) *ParserState {
+	return &ParserState{
+		upstream:    upstream,
+		buf:         buf,
+		handler:     s.handler,
+		knownKinds:  s.knownKinds,
+		parseErrors: parseErrors,
+	}
+}
+
+// WithKnownKinds returns a copy that uses knownKinds to distinguish
+// malformed block openings from ambiguous prose.
+func (s *ParserState) WithKnownKinds(knownKinds func(string) bool) *ParserState {
+	derived := s.derive(s.upstream, s.buf, s.parseErrors)
+	derived.knownKinds = knownKinds
+	return derived
 }
 
 // NewParserState creates a ParserState that wraps the given upstream State.
@@ -121,6 +146,16 @@ func NewParserState(upstream generators.State, handler ...BlockHandler) *ParserS
 	}
 }
 
+// NewParserStateWithKnownKinds creates a ParserState that can use the
+// session's known block kinds to distinguish a malformed opening from
+// ambiguous prose. A nil predicate preserves NewParserState's conservative
+// behavior.
+func NewParserStateWithKnownKinds(upstream generators.State, knownKinds func(string) bool, handler ...BlockHandler) *ParserState {
+	state := NewParserState(upstream, handler...)
+	state.knownKinds = knownKinds
+	return state
+}
+
 var _ generators.State = (*ParserState)(nil)
 
 func (s *ParserState) AppendContent(content *generators.Content) (generators.State, error) {
@@ -134,22 +169,12 @@ func (s *ParserState) AppendContent(content *generators.Content) (generators.Sta
 		if newUpstream == nil {
 			newUpstream = s.upstream
 		}
-		return &ParserState{
-			upstream:    newUpstream,
-			buf:         s.buf,
-			handler:     s.handler,
-			parseErrors: s.parseErrors,
-		}, err
+		return s.derive(newUpstream, s.buf, s.parseErrors), err
 	}
 
 	// Only parse blocks from model-generated content, not from user or system input.
 	if content.Role != generators.RoleAssistant && content.Role != generators.RoleModel {
-		return &ParserState{
-			upstream:    newUpstream,
-			buf:         s.buf,
-			handler:     s.handler,
-			parseErrors: s.parseErrors,
-		}, nil
+		return s.derive(newUpstream, s.buf, s.parseErrors), nil
 	}
 
 	// Build the new parse buffer in a single exact-capacity allocation.
@@ -183,9 +208,11 @@ func (s *ParserState) AppendContent(content *generators.Content) (generators.Sta
 
 	buf := newBuf
 	for {
-		block, _, end, ok, err := ParseFirstBlock(buf)
+		block, _, end, ok, err := parseFirstBlock(buf, true, s.knownKinds)
 		if err != nil {
-			// Unclosed block: incomplete, wait for more output.
+			// A malformed or potentially misplaced block pauses
+			// streaming. Flush collects definitive errors and skips
+			// ambiguous fragments without losing later valid blocks.
 			break
 		}
 		if !ok {
@@ -198,24 +225,14 @@ func (s *ParserState) AppendContent(content *generators.Content) (generators.Sta
 				// the error to stop streaming immediately.
 				// See TheoryOfParserState.
 				buf = buf[end:]
-				return &ParserState{
-					upstream:    newUpstream,
-					buf:         buf,
-					handler:     s.handler,
-					parseErrors: s.parseErrors,
-				}, handlerErr
+				return s.derive(newUpstream, buf, s.parseErrors), handlerErr
 			}
 		}
 
 		buf = buf[end:]
 	}
 
-	return &ParserState{
-		upstream:    newUpstream,
-		buf:         buf,
-		handler:     s.handler,
-		parseErrors: s.parseErrors,
-	}, nil
+	return s.derive(newUpstream, buf, s.parseErrors), nil
 }
 
 func (s *ParserState) Contents() iter.Seq[*generators.Content] {
@@ -240,12 +257,7 @@ func (s *ParserState) Flush() (generators.State, error) {
 		if newUpstream == nil {
 			newUpstream = s.upstream
 		}
-		return &ParserState{
-			upstream:    newUpstream,
-			buf:         s.buf,
-			handler:     s.handler,
-			parseErrors: s.parseErrors,
-		}, err
+		return s.derive(newUpstream, s.buf, s.parseErrors), err
 	}
 
 	// During Flush, a malformed block (an unclosed block with no matching
@@ -266,12 +278,12 @@ func (s *ParserState) Flush() (generators.State, error) {
 	buf := slices.Clone(s.buf)
 	parseErrors := slices.Clone(s.parseErrors)
 	for {
-		block, _, end, ok, err := ParseFirstBlock(buf)
+		block, _, end, ok, err := parseFirstBlock(buf, true, s.knownKinds)
 		if err != nil {
-			// Malformed block: collect the parse error and skip past
-			// its opening marker so subsequent block markers are still
-			// found. If the marker cannot be skipped, stop scanning to
-			// avoid an infinite loop.
+			// Collect definitive parse errors. An ambiguous mid-line
+			// opening carries errPotentialMisplacedOpening and is
+			// skipped without feedback. Advance past the reported
+			// fragment so subsequent block markers are still found.
 			// See TheoryOfParseErrorCollection.
 			if parseErr, ok := err.(*BlockParseError); ok {
 				parseErrors = append(parseErrors, parseErr)
@@ -287,9 +299,9 @@ func (s *ParserState) Flush() (generators.State, error) {
 		}
 		// A complete block remaining in the buffer at Flush was not
 		// handled during AppendContent (the parser stopped at a
-		// preceding malformed block). Handle it now so valid blocks are
-		// not lost. A handler error returns the new ParserState with the
-		// buffer advanced past the failing block — mirroring
+		// preceding malformed block). Handle it now so valid blocks
+		// are not lost. A handler error returns the new ParserState
+		// with the buffer advanced past the failing block — mirroring
 		// AppendContent — never nil: the upstream contents carry the
 		// partial output that the generation loop's error-retry gate
 		// needs to detect the content increase, so the error is fed
@@ -297,23 +309,13 @@ func (s *ParserState) Flush() (generators.State, error) {
 		// See TheoryOfParserState and TheoryOfParseErrorCollection.
 		if s.handler != nil {
 			if handlerErr := s.handler(block); handlerErr != nil {
-				return &ParserState{
-					upstream:    newUpstream,
-					buf:         buf[end:],
-					handler:     s.handler,
-					parseErrors: parseErrors,
-				}, handlerErr
+				return s.derive(newUpstream, buf[end:], parseErrors), handlerErr
 			}
 		}
 		buf = buf[end:]
 	}
 
-	return &ParserState{
-		upstream:    newUpstream,
-		buf:         nil,
-		handler:     s.handler,
-		parseErrors: parseErrors,
-	}, nil
+	return s.derive(newUpstream, nil, parseErrors), nil
 }
 
 // ParseErrors returns the parse errors collected during Flush. Unclosed

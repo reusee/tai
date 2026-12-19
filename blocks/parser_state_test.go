@@ -467,6 +467,228 @@ func TestParserStateFlushCollectsParseErrors(t *testing.T) {
 	}
 }
 
+func TestParserStateFlushCollectsInvalidDelimiter(t *testing.T) {
+	upstream := &mockState{systemPrompt: "system prompt"}
+	ps := NewParserState(upstream, nil)
+
+	newState, err := ps.AppendContent(&generators.Content{
+		Role:  generators.RoleAssistant,
+		Parts: []generators.Part{generators.Text("《DELIM1 summary\n- done\nDELIM1\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = newState.(*ParserState)
+
+	flushedState, err := ps.Flush()
+	if err != nil {
+		t.Fatalf("Flush must not return an error for an invalid delimiter, got: %v", err)
+	}
+	ps = flushedState.(*ParserState)
+
+	parseErrors := ps.ParseErrors()
+	if len(parseErrors) != 1 {
+		t.Fatalf("expected 1 parse error, got %d", len(parseErrors))
+	}
+	if parseErrors[0].BlockKind != "summary" || parseErrors[0].Boundary != "DELIM1" {
+		t.Fatalf("expected kind=summary boundary=DELIM1, got kind=%q boundary=%q", parseErrors[0].BlockKind, parseErrors[0].Boundary)
+	}
+	if parseErrors[0].Reason == "" {
+		t.Fatal("expected an invalid-delimiter reason")
+	}
+}
+
+func TestParserStateFlushCollectsMalformedInvalidDelimiterHeader(t *testing.T) {
+	for _, text := range []string{
+		"《DELIM1 change:?op=MODIFY&target\nfunc Foo() {}\nDELIM1\n",
+		"《DELIM1 change:?op=MODIFY&target\nfunc Foo() {}\n",
+	} {
+		upstream := &mockState{systemPrompt: "system prompt"}
+		ps := NewParserState(upstream, nil)
+
+		newState, err := ps.AppendContent(&generators.Content{
+			Role:  generators.RoleAssistant,
+			Parts: []generators.Part{generators.Text(text)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps = newState.(*ParserState)
+
+		flushedState, err := ps.Flush()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps = flushedState.(*ParserState)
+
+		if parseErrors := ps.ParseErrors(); len(parseErrors) != 1 {
+			t.Fatalf("input %q: expected one parse error, got %v", text, parseErrors)
+		}
+	}
+}
+
+func TestParserStateFlushSkipsAmbiguousInvalidDelimiterOpenings(t *testing.T) {
+	for _, text := range []string{
+		"《some text\nordinary prose\n",
+		"《DELIM1 summary\n- done\n",
+	} {
+		upstream := &mockState{systemPrompt: "system prompt"}
+		ps := NewParserState(upstream, nil)
+
+		newState, err := ps.AppendContent(&generators.Content{
+			Role:  generators.RoleAssistant,
+			Parts: []generators.Part{generators.Text(text)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps = newState.(*ParserState)
+
+		flushedState, err := ps.Flush()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps = flushedState.(*ParserState)
+
+		if parseErrors := ps.ParseErrors(); len(parseErrors) != 0 {
+			t.Fatalf("input %q: expected no parse error, got %v", text, parseErrors)
+		}
+	}
+}
+
+func TestParserStateKnownKindsDisambiguateInvalidDelimiter(t *testing.T) {
+	knownKinds := func(kind string) bool { return kind == "summary" }
+	for _, tc := range []struct {
+		text       string
+		wantErrors int
+	}{
+		{text: "《DELIM1 summary\n- done\n", wantErrors: 1},
+		{text: "《some text\nordinary prose\n", wantErrors: 0},
+	} {
+		upstream := &mockState{systemPrompt: "system prompt"}
+		ps := NewParserStateWithKnownKinds(upstream, knownKinds)
+
+		newState, err := ps.AppendContent(&generators.Content{
+			Role:  generators.RoleAssistant,
+			Parts: []generators.Part{generators.Text(tc.text)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		flushedState, err := newState.Flush()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		parseErrors := flushedState.(*ParserState).ParseErrors()
+		if len(parseErrors) != tc.wantErrors {
+			t.Fatalf("input %q: got %d parse errors, want %d: %v", tc.text, len(parseErrors), tc.wantErrors, parseErrors)
+		}
+	}
+}
+
+func TestParserStateFlushCollectsUnclosedInvalidDelimiterWithExplicitKind(t *testing.T) {
+	upstream := &mockState{systemPrompt: "system prompt"}
+	ps := NewParserState(upstream, nil)
+
+	newState, err := ps.AppendContent(&generators.Content{
+		Role:  generators.RoleAssistant,
+		Parts: []generators.Part{generators.Text("《DELIM1 summary:\n- done\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = newState.(*ParserState)
+
+	flushedState, err := ps.Flush()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = flushedState.(*ParserState)
+
+	parseErrors := ps.ParseErrors()
+	if len(parseErrors) != 1 {
+		t.Fatalf("expected 1 parse error, got %d", len(parseErrors))
+	}
+	if parseErrors[0].BlockKind != "summary" || parseErrors[0].Boundary != "DELIM1" {
+		t.Fatalf("unexpected parse error: %+v", parseErrors[0])
+	}
+}
+
+func TestParserStateFlushCollectsMisplacedOpening(t *testing.T) {
+	upstream := &mockState{systemPrompt: "system prompt"}
+	var collected []Block
+	ps := NewParserState(upstream, func(block Block) error {
+		collected = append(collected, block)
+		return nil
+	})
+
+	newState, err := ps.AppendContent(&generators.Content{
+		Role: generators.RoleAssistant,
+		Parts: []generators.Part{generators.Text(
+			"prose 《龘靐 summary\n- done\n龘靐\n《齉爩 change\nbody\n齉爩\n",
+		)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = newState.(*ParserState)
+
+	flushedState, err := ps.Flush()
+	if err != nil {
+		t.Fatalf("Flush must not return an error for a misplaced opening, got: %v", err)
+	}
+	ps = flushedState.(*ParserState)
+
+	parseErrors := ps.ParseErrors()
+	if len(parseErrors) != 1 {
+		t.Fatalf("expected 1 parse error, got %d", len(parseErrors))
+	}
+	if parseErrors[0].BlockKind != "summary" || parseErrors[0].Boundary != "龘靐" {
+		t.Fatalf("expected kind=summary boundary=龘靐, got kind=%q boundary=%q", parseErrors[0].BlockKind, parseErrors[0].Boundary)
+	}
+	wantReason := "has an opening marker that is not at the start of a line; move it to a new line"
+	if parseErrors[0].Reason != wantReason {
+		t.Fatalf("expected reason %q, got %q", wantReason, parseErrors[0].Reason)
+	}
+	if len(collected) != 1 || collected[0].Kind != "change" {
+		t.Fatalf("expected the later valid block to survive, got %+v", collected)
+	}
+}
+
+func TestParserStateFlushSkipsAmbiguousMisplacedOpening(t *testing.T) {
+	upstream := &mockState{systemPrompt: "system prompt"}
+	var collected []Block
+	ps := NewParserState(upstream, func(block Block) error {
+		collected = append(collected, block)
+		return nil
+	})
+
+	newState, err := ps.AppendContent(&generators.Content{
+		Role: generators.RoleAssistant,
+		Parts: []generators.Part{generators.Text(
+			"prose 《龘靐 summary\nno closing\n《齉爩 change\nbody\n齉爩\n",
+		)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = newState.(*ParserState)
+
+	flushedState, err := ps.Flush()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = flushedState.(*ParserState)
+
+	if parseErrors := ps.ParseErrors(); len(parseErrors) != 0 {
+		t.Fatalf("expected ambiguous prose to produce no parse error, got %v", parseErrors)
+	}
+	if len(collected) != 1 || collected[0].Kind != "change" {
+		t.Fatalf("expected the later valid block to survive, got %+v", collected)
+	}
+}
+
 func TestParserStateFlushCollectsTruncatedOpeningLineParseError(t *testing.T) {
 	upstream := &mockState{systemPrompt: "system prompt"}
 	var collectedBlocks []Block
