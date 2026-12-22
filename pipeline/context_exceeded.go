@@ -86,14 +86,16 @@ func (ls *loopState) endOnContextExceeded(err error, phaseState generators.State
 // a disk change, the over-limit context is accumulated by the loop
 // itself, so the failure counts toward the consecutive-error bound: three
 // identical failures stop the run with a diagnostic. A pending done
-// declaration is overturned. See TheoryOfGoalMode and
-// TheoryOfContextExceededHandoff.
+// declaration is overturned. The ended-early note adds no goal node: the
+// loop's subtree already records the error as its run-error event node,
+// so the note goes to stderr only when no observer is set. See
+// TheoryOfGoalMode and TheoryOfContextExceededHandoff.
 func (s *goalLoopState) applyContextExceededHandoff(
 	loopsRun int,
 	err *ContextExceededError,
 	reporter goalReporter,
 ) bool {
-	reporter.message(fmt.Sprintf(
+	reporter.loopFailure(fmt.Sprintf(
 		"\n[Goal Loop %d Ended Early: %v. The next loop starts with a freshly assembled, smaller context and continues the work.]\n",
 		loopsRun, err.Err))
 

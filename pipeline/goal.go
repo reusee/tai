@@ -735,13 +735,16 @@ func (s *goalLoopState) applyLoopResult(
 // and the next loop reloads the filesystem and restarts the work. A disk
 // change is an external event, not a model failure, so the
 // consecutive-error counter resets and a pending done declaration is
-// overturned. See TheoryOfGoalMode and TheoryOfDiskChangeHandoff.
+// overturned. The ended-early note adds no goal node: the loop's subtree
+// already records the error as its run-error event node, so the note goes
+// to stderr only when no observer is set. See TheoryOfGoalMode and
+// TheoryOfDiskChangeHandoff.
 func (s *goalLoopState) applyDiskChangeHandoff(
 	loopsRun int,
 	err *DiskChangeHandoffError,
 	reporter goalReporter,
 ) bool {
-	reporter.message(fmt.Sprintf(
+	reporter.loopFailure(fmt.Sprintf(
 		"\n[Goal Loop %d Ended Early: %v. The next loop reloads the filesystem and retries from scratch.]\n",
 		loopsRun, err.Err))
 
