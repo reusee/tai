@@ -612,3 +612,77 @@ func TestTemperatureZeroIncludedInJSON(t *testing.T) {
 		t.Fatalf("temperature 0 must be included in JSON, got: %s", string(data))
 	}
 }
+
+func TestOpenAINonStreamingResponseWithoutRoleOrParts(t *testing.T) {
+	run := func(t *testing.T, responseBody string) State {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, responseBody)
+		}))
+		defer server.Close()
+
+		newOpenAI := dscope.New(
+			modes.ForTest(t),
+			new(Module),
+		).Fork(
+			func() nets.HTTPClient {
+				return nets.HTTPClient{server.Client()}
+			},
+		).Get[NewOpenAI]()
+		disableTools := true
+		openai := newOpenAI(Spec{
+			BaseURL:      server.URL,
+			Model:        "test-model",
+			DisableTools: &disableTools,
+		}, "test-key")
+
+		state := NewPrompts("", []*Content{
+			{Role: RoleUser, Parts: []Part{Text("hi")}},
+		})
+		ret, err := openai.Generate(context.Background(), state, &GenerateOptions{
+			NonStreaming: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ret
+	}
+
+	// A choice message without role and without parts; before the fix it
+	// panicked in AppendContent with "empty role: &{Role: Parts: []}".
+	t.Run("empty message", func(t *testing.T) {
+		ret := run(t, `{"choices":[{"message":{}}]}`)
+		for content := range ret.Contents() {
+			if content.Role == "" {
+				t.Fatalf("content with empty role: %+v", content)
+			}
+			if content.Role == RoleModel && len(content.Parts) == 0 {
+				t.Fatalf("empty message added an empty model content: %+v", content)
+			}
+		}
+	})
+
+	// A choice message that omits role but carries text records the text
+	// under the model role; before the fix it panicked with an empty role.
+	t.Run("roleless message with text", func(t *testing.T) {
+		ret := run(t, `{"choices":[{"message":{"content":"hello"}}]}`)
+		var found bool
+		for content := range ret.Contents() {
+			if content.Role == "" {
+				t.Fatalf("content with empty role: %+v", content)
+			}
+			if content.Role != RoleModel {
+				continue
+			}
+			for _, part := range content.Parts {
+				if text, ok := part.(Text); ok && string(text) == "hello" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatal("expected roleless message text to be recorded under the model role")
+		}
+	})
+}

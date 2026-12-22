@@ -26,6 +26,11 @@ model, so an absent role is filled with model. A content that converts to
 no part is dropped rather than recorded: recording it would either break
 the state invariant that every content carries a role or add a content
 unit with no information that inflates partial-output detection.
+
+An OpenAI-compatible response message has the same two hazards: the
+provider may omit the role, and the message may convert to no part. The
+same rule applies to it: fill an absent role with model and drop a
+content that converts to no part.
 `
 
 func isTerminalFinishReason(reason genai.FinishReason) bool {

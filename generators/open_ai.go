@@ -502,7 +502,12 @@ func (o *OpenAI) Generate(ctx context.Context, state State, options *GenerateOpt
 			choice := response.Choices[0]
 			msg := choice.Message
 			role := Role(msg.Role)
-			if role == RoleAssistant {
+			if role == "" || role == RoleAssistant {
+				// An OpenAI-compatible provider may omit the role of a
+				// choice message, and a response message is always the
+				// model's. An empty role would break the state invariant
+				// checked by AppendContent. See
+				// TheoryOfGeminiResponseContent.
 				role = RoleModel
 			}
 			content := &Content{
@@ -537,14 +542,19 @@ func (o *OpenAI) Generate(ctx context.Context, state State, options *GenerateOpt
 					Arguments: arguments,
 				})
 			}
-			if ret, err = ret.AppendContent(content); err != nil {
-				o.Logger().WarnContext(ctx, "appending openai content failed",
-					"model", o.spec.Model,
-					"role", string(content.Role),
-					"parts", len(content.Parts),
-					"error", err,
-				)
-				return ret, err
+			// A message that converts to no part carries no output; drop
+			// it rather than record an empty content unit. See
+			// TheoryOfGeminiResponseContent.
+			if len(content.Parts) > 0 {
+				if ret, err = ret.AppendContent(content); err != nil {
+					o.Logger().WarnContext(ctx, "appending openai content failed",
+						"model", o.spec.Model,
+						"role", string(content.Role),
+						"parts", len(content.Parts),
+						"error", err,
+					)
+					return ret, err
+				}
 			}
 
 			if choice.FinishReason != "" {
