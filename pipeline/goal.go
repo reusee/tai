@@ -768,7 +768,8 @@ func (s *goalLoopState) applyDiskChangeHandoff(
 // repeated maxConsecutiveGoalErrors times in a row stops the run. The
 // loop's failure note adds no goal structure node: the loop's own subtree
 // already records the error as its run-error event node, so the note goes
-// only to stderr. See TheoryOfGoalMode and TheoryOfGoalCancellation.
+// to stderr only when no observer is set. See TheoryOfGoalMode and
+// TheoryOfGoalCancellation.
 func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalReporter) bool {
 	// A cancelled context ends the goal, not only the loop: the exit path
 	// cancelled the goal, and every later loop would reassemble the
