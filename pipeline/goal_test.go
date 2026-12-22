@@ -206,6 +206,33 @@ func TestRunGoalCarriesErrorFeedback(t *testing.T) {
 	}
 }
 
+// TestRunGoalLoopFailureAddsNoGoalNode verifies that a failed goal loop
+// leaves no goal structure node at the tree root: the loop's own subtree
+// already records the error as its run-error event node, so the runner's
+// failure note adds nothing to the goal tree. See TheoryOfGoalMode.
+func TestRunGoalLoopFailureAddsNoGoalNode(t *testing.T) {
+	calls := 0
+	result := RunGoal(context.Background(), GoalOptions{
+		Output:   &bytes.Buffer{},
+		GoalTree: func(*tree.Tree) {},
+		Generate: func(ctx context.Context, _ int, _ GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+			calls++
+			if calls == 1 {
+				return Result{}, nil, errors.New("api down")
+			}
+			return doneResult(), nil, nil
+		},
+	})
+	if !result.Achieved {
+		t.Fatal("goal must be achieved")
+	}
+	for _, n := range result.Tree.ByType(tree.TypeGoal) {
+		if strings.Contains(n.Content, "Goal loop 1 failed") {
+			t.Fatalf("loop failure must add no goal node, got %q", n.Content)
+		}
+	}
+}
+
 func TestRunGoalFirstAttemptAbandonedRetriesNextLoop(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback

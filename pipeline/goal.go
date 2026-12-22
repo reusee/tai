@@ -175,11 +175,14 @@ injects the scope-backed per-loop generator. RunGoal repeats runs until a
 run consists of a single done loop (see TheoryOfGoalRuns), and owns the
 goal's one session tree and its one recording session. Generation streams
 to os.Stdout so a TUI's state decorators capture the output without
-duplication. Verdicts and failure notes are routed through goalReporter:
-recorded as goal structure nodes (tree.TypeGoal) in the goal's session tree
-and forwarded through GoalTreeObserver when one is set (a display
-front-end's Tree tab), or written to the output writer (failure notes
-to stderr) otherwise.
+duplication. Verdicts and goal-level failure notes are routed through
+goalReporter: recorded as goal structure nodes (tree.TypeGoal) in the
+goal's session tree and forwarded through GoalTreeObserver when one is set
+(a display front-end's Tree tab), or written to the output writer (failure
+notes to stderr) otherwise. A loop-failure note adds no goal node: the
+loop's error is already recorded inside the loop's subtree as its
+run-error event node, so the note goes to stderr only when no observer is
+set.
 `
 
 const TheoryOfGoalCompletionGuards = `
@@ -759,8 +762,10 @@ func (s *goalLoopState) applyDiskChangeHandoff(
 // ends the whole goal at once — the user confirmed a quit, so no further
 // loop may start; any other failure overturns a pending done declaration
 // and carries corrective feedback into the next loop, and the same error
-// repeated maxConsecutiveGoalErrors times in a row stops the run. See
-// TheoryOfGoalMode and TheoryOfGoalCancellation.
+// repeated maxConsecutiveGoalErrors times in a row stops the run. The
+// loop's failure note adds no goal structure node: the loop's own subtree
+// already records the error as its run-error event node, so the note goes
+// only to stderr. See TheoryOfGoalMode and TheoryOfGoalCancellation.
 func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalReporter) bool {
 	// A cancelled context ends the goal, not only the loop: the exit path
 	// cancelled the goal, and every later loop would reassemble the
@@ -771,7 +776,7 @@ func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalRep
 		s.stopRequested = true
 		return true
 	}
-	reporter.failure(fmt.Sprintf("Goal loop %d failed: %v\n", loopsRun, err))
+	reporter.loopFailure(fmt.Sprintf("Goal loop %d failed: %v\n", loopsRun, err))
 
 	errMsg := err.Error()
 	if errMsg == s.lastErrMsg {
@@ -913,8 +918,9 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 // recorded as a goal structure node in the run's session tree and
 // forwarded through the goal tree observer when one is set — a display
 // front-end's Tree tab — or written to the output writer (failure notes
-// to stderr) otherwise, preserving the command-line formatting. See
-// TheoryOfGoalMode.
+// to stderr) otherwise, preserving the command-line formatting. A failed
+// loop's error stays inside the loop's subtree as its run-error event
+// node, so the loop failure note adds no goal node. See TheoryOfGoalMode.
 type goalReporter struct {
 	output   io.Writer
 	observer GoalTreeObserver
@@ -942,6 +948,16 @@ func (r goalReporter) failure(text string) {
 		return
 	}
 	fmt.Fprint(os.Stderr, text)
+}
+
+// loopFailure delivers the failure note of one failed loop: the loop's
+// session subtree already records the error as its run-error event node,
+// so the note adds no goal structure node — it goes to stderr only, and
+// only when no observer is set. See TheoryOfGoalMode.
+func (r goalReporter) loopFailure(text string) {
+	if r.observer == nil {
+		fmt.Fprint(os.Stderr, text)
+	}
 }
 
 // record writes one goal progress message as a tree.TypeGoal structure
@@ -1000,9 +1016,12 @@ type goalRunOutcome struct {
 // of a single change-free done loop — the signal that no more work remains
 // — the goal's run budget is exhausted, or a run requests a stop. Each run
 // is the goal-loop mechanism of TheoryOfGoalMode started from the initial
-// context alone. Verdicts and failure notes are recorded as goal structure
-// nodes in the goal's session tree and forwarded to the goal tree observer;
-// with no observer they go to the output writer. See TheoryOfGoalRuns.
+// context alone. Verdicts and goal-level failure notes are recorded as
+// goal structure nodes in the goal's session tree and forwarded to the
+// goal tree observer; with no observer they go to the output writer. A
+// failed loop's error is already recorded inside the loop's subtree as its
+// run-error event node, so its note adds no goal node and goes to stderr
+// only when no observer is set. See TheoryOfGoalRuns.
 func RunGoal(ctx context.Context, opts GoalOptions) GoalResult {
 	if opts.Output == nil {
 		opts.Output = os.Stdout

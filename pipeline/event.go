@@ -94,7 +94,9 @@ content, not only the successful ones.
 
 Goal progress joins from the outside: RunGoal records verdicts and
 failure notes as tree.TypeGoal structure nodes under the tree root and
-forwards the tree through GoalTreeObserver (see TheoryOfGoalMode).
+forwards the tree through GoalTreeObserver (see TheoryOfGoalMode); a
+failed loop's error is already recorded inside the loop's subtree as its
+run-error event node, so its failure note adds no goal node.
 Context-assembly diagnostics join at startup: Module.Run drains the
 per-scope gotools.TreeEventSink before the first attempt and replays
 each buffered record as a context event node under the session root,
