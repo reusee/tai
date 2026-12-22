@@ -17,6 +17,17 @@ import (
 	"google.golang.org/genai"
 )
 
+const TheoryOfGeminiResponseContent = `
+A Gemini response candidate carries the model's content, and a streamed
+chunk may present that content incompletely: the role may be absent, and a
+part may carry no convertible payload — an empty thought, a thought
+signature alone, unknown metadata. The role of response content is always
+model, so an absent role is filled with model. A content that converts to
+no part is dropped rather than recorded: recording it would either break
+the state invariant that every content carries a role or add a content
+unit with no information that inflates partial-output detection.
+`
+
 func isTerminalFinishReason(reason genai.FinishReason) bool {
 	switch reason {
 	case genai.FinishReasonSafety,
@@ -381,8 +392,16 @@ func (g Gemini) Generate(ctx context.Context, state State, options *GenerateOpti
 			}
 
 			if candidate.Content != nil {
+				role := Role(candidate.Content.Role)
+				if role == "" {
+					// A streamed chunk may omit the role, and a response
+					// content is always the model's. An empty role breaks
+					// the state invariant checked by AppendContent. See
+					// TheoryOfGeminiResponseContent.
+					role = RoleModel
+				}
 				newContent := &Content{
-					Role: Role(candidate.Content.Role),
+					Role: role,
 				}
 				for _, part := range candidate.Content.Parts {
 					if p := PartFromGemini(part); p != nil {
@@ -390,19 +409,25 @@ func (g Gemini) Generate(ctx context.Context, state State, options *GenerateOpti
 						newContent.Parts = append(newContent.Parts, p)
 					}
 				}
-				// Record the arrival of the first streamed output content.
-				if !nonStreaming && len(newContent.Parts) > 0 && firstTokenAt.IsZero() {
-					firstTokenAt = time.Now()
-				}
-				var err error
-				if newState, err = newState.AppendContent(newContent); err != nil {
-					g.Logger().WarnContext(ctx, "appending gemini content failed",
-						"model", g.spec.Model,
-						"role", string(newContent.Role),
-						"parts", len(newContent.Parts),
-						"error", err,
-					)
-					return err
+				// A chunk whose parts all convert to nothing carries no
+				// output. Append only a content with at least one part,
+				// so a metadata-only chunk adds no content unit. See
+				// TheoryOfGeminiResponseContent.
+				if len(newContent.Parts) > 0 {
+					// Record the arrival of the first streamed output content.
+					if !nonStreaming && firstTokenAt.IsZero() {
+						firstTokenAt = time.Now()
+					}
+					var err error
+					if newState, err = newState.AppendContent(newContent); err != nil {
+						g.Logger().WarnContext(ctx, "appending gemini content failed",
+							"model", g.spec.Model,
+							"role", string(newContent.Role),
+							"parts", len(newContent.Parts),
+							"error", err,
+						)
+						return err
+					}
 				}
 			}
 

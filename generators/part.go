@@ -194,12 +194,17 @@ type Error struct {
 func (Error) isPart() {}
 
 func PartFromGemini(part *genai.Part) Part {
-	if part.Text != "" || part.Thought {
-		if part.Thought {
-			return Thought(part.Text)
-		} else {
-			return Text(part.Text)
+	if part.Thought {
+		if part.Text == "" {
+			// A thought part with no text carries only metadata such as
+			// a thought signature; it has no content to record. See
+			// TheoryOfGeminiResponseContent.
+			return nil
 		}
+		return Thought(part.Text)
+	}
+	if part.Text != "" {
+		return Text(part.Text)
 	}
 
 	if part.FunctionResponse != nil {

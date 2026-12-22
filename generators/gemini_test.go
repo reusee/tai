@@ -160,3 +160,98 @@ func TestGeminiStreamingPreservesPartialState(t *testing.T) {
 		t.Fatalf("Generate mutated the input state: %d contents, want %d", got, inputCount)
 	}
 }
+
+func TestGeminiResponseContentWithoutRoleOrParts(t *testing.T) {
+	helloChunk, _ := json.Marshal(map[string]any{
+		"candidates": []map[string]any{
+			{
+				"content": map[string]any{
+					"role": "model",
+					"parts": []map[string]any{
+						{"text": "hello"},
+					},
+				},
+			},
+		},
+	})
+	// A chunk whose content carries neither role nor parts; before the fix
+	// it panicked in AppendContent with "empty role: &{Role: Parts: []}".
+	emptyContentChunk := `{"candidates":[{"content":{}}]}`
+	// A chunk that omits role but carries text; before the fix it panicked
+	// with an empty role.
+	rolelessChunk, _ := json.Marshal(map[string]any{
+		"candidates": []map[string]any{
+			{
+				"content": map[string]any{
+					"parts": []map[string]any{
+						{"text": " world"},
+					},
+				},
+			},
+		},
+	})
+	// A thought chunk with no text carries only a thought signature.
+	thoughtOnlyChunk := `{"candidates":[{"content":{"parts":[{"thought":true,"thoughtSignature":"c2ln"}]}}]}`
+	finishChunk := `{"candidates":[{"finishReason":"STOP"}]}`
+	sseBody := fmt.Sprintf(
+		"data: %s\n\ndata: %s\n\ndata: %s\n\ndata: %s\n\ndata: %s\n\n",
+		helloChunk,
+		emptyContentChunk,
+		rolelessChunk,
+		thoughtOnlyChunk,
+		finishChunk,
+	)
+
+	newGemini := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() nets.HTTPClient {
+			return nets.HTTPClient{
+				Client: &http.Client{Transport: &geminiMockTransport{body: sseBody}},
+			}
+		},
+	).Get[NewGemini]()
+	baseState := NewPrompts("", []*Content{
+		{Role: RoleUser, Parts: []Part{Text("hi")}},
+	})
+	disableSearch := true
+	disableTools := true
+	gemini := newGemini(Spec{
+		Model:         "test-model",
+		APIKey:        "test-key",
+		DisableSearch: &disableSearch,
+		DisableTools:  &disableTools,
+	})
+
+	ret, err := gemini.Generate(context.Background(), baseState, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var text strings.Builder
+	var modelContents int
+	for content := range ret.Contents() {
+		if content.Role == "" {
+			t.Fatalf("content with empty role: %+v", content)
+		}
+		if content.Role != RoleModel {
+			continue
+		}
+		modelContents++
+		for _, part := range content.Parts {
+			switch part := part.(type) {
+			case Text:
+				text.WriteString(string(part))
+			case Thought:
+				t.Fatalf("appended a thought part from a thought-only chunk: %+v", content)
+			}
+		}
+	}
+	if got := text.String(); got != "hello world" {
+		t.Fatalf("got text %q, want %q", got, "hello world")
+	}
+	if modelContents != 1 {
+		t.Fatalf("got %d model contents, want 1", modelContents)
+	}
+}
