@@ -308,6 +308,26 @@ func TestUnhidePatternsForWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestDirContainsDir(t *testing.T) {
+	tests := []struct {
+		dir    string
+		target string
+		want   bool
+	}{
+		{dir: ".", target: "foo", want: true},
+		{dir: ".", target: "..", want: false},
+		{dir: "/", target: "/tmp", want: true},
+		{dir: "a", target: "a/b", want: true},
+		{dir: "a", target: "ab", want: false},
+		{dir: "a", target: "a", want: true},
+	}
+	for _, tt := range tests {
+		if got := dirContainsDir(tt.dir, tt.target); got != tt.want {
+			t.Errorf("dirContainsDir(%q, %q) = %v, want %v", tt.dir, tt.target, got, tt.want)
+		}
+	}
+}
+
 // TestHiddenPackagesSystemPromptUnhidesWorkingDirectory verifies that the
 // system prompt omits a pattern whose base package directory contains the
 // working directory, while keeping the other patterns. See

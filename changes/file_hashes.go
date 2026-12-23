@@ -13,14 +13,16 @@ disk edits. When context assembly reads a file into the model's snapshot,
 the file's SHA-256 is recorded in the session's FileHashes baseline. Every
 rootStore disk read and write verifies the file's current content against
 the baseline: a mismatch, or the disappearance of a baselined file, is a
-DiskChangedError. Writes through the store refresh the baseline, so only
-external modifications between context assembly and the apply trigger the
-error. When a baseline exists, the hash check replaces the mtime
-write-conflict check, which stays in force for stores built without a
-baseline. The baseline is a dscope-provided value, so each goal loop starts
-with a fresh baseline matching the filesystem state that loop loaded. The
-error's loop-level handling lives in pipeline.TheoryOfDiskChangeHandoff;
-the mtime heuristic lives in TheoryOfWriteConflictDetection.
+DiskChangedError. Rename verifies both its source and destination baselines
+before moving a file; remove verifies the path before deleting it. Writes
+through the store refresh the baseline, so only external modifications
+between context assembly and the apply trigger the error. When a file has a
+content baseline, the hash check replaces the mtime write-conflict check;
+without one, the mtime check stays in force. The baseline is a
+dscope-provided value, so each goal loop starts with a fresh baseline
+matching the filesystem state that loop loaded. The error's loop-level
+handling lives in pipeline.TheoryOfDiskChangeHandoff; the mtime heuristic
+lives in TheoryOfWriteConflictDetection.
 `
 
 // DiskChangedError reports that a file on disk no longer matches the

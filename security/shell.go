@@ -45,14 +45,16 @@ command's argument is caught in the same walk.
 
 Destructive-pattern filter: an rm command whose target is the filesystem root
 (/ or /*), a top-level system directory (an absolute path of a single
-component, such as /usr, /etc, or /home), the whole current directory (*, .,
-.., ./*, ../*), or the home directory (~, $HOME, and their /* forms) is
-rejected. Targets are matched on the argument's literal text after path
-cleaning; a dynamic target such as an unexpanded variable passes. The filter
-stays deliberately small — it catches the common catastrophic shapes and lets
-every other command through — because enumerating dangerous commands is the
-same error-prone exercise as the allowlist; the container sandbox remains the
-real containment.
+component, such as /usr, /etc, or /home), the whole current directory (*, **,
+., .., ./*, ./**, ../*, ../**), or the home directory (~, $HOME, ${HOME}, and
+their /*, /** forms) is rejected. A trailing /** is treated like /* because
+both name the whole contents of the target directory. Targets are matched on
+the argument's literal text after path cleaning. Exact home forms remain
+recognizable through parameter expansion; any other dynamic target passes.
+The filter stays deliberately small — it catches the common catastrophic
+shapes and lets every other command through — because enumerating dangerous
+commands is the same error-prone exercise as the allowlist; the container
+sandbox remains the real containment.
 
 Every rule above is stated in the shell block system prompt as well, so the
 model reads a restriction instead of discovering it through a rejection
@@ -197,9 +199,16 @@ func checkDangerousCommand(call *syntax.CallExpr) error {
 // must not be removed wholesale: the filesystem root, a top-level system
 // directory, the whole contents of the current directory, or the home
 // directory. The target is path-cleaned first, so "//" and "../." resolve to
-// their canonical forms; a non-matching target passes.
+// their canonical forms; a trailing /** is treated like /*, and a non-matching
+// target passes.
 func isDangerousRMTarget(target string) bool {
 	clean := filepath.Clean(target)
+	if clean == "**" {
+		clean = "*"
+	}
+	if strings.HasSuffix(clean, "/**") {
+		clean = strings.TrimSuffix(clean, "/**") + "/*"
+	}
 	switch clean {
 	case "/", "*", ".", "..", "./*", "../*", "~", "~/*", "$HOME", "$HOME/*", "${HOME}", "${HOME}/*":
 		return true
@@ -302,21 +311,47 @@ func validateArithmExpr(expr syntax.ArithmExpr) error {
 	return nil
 }
 
-// wordString extracts the literal text of a shell word: Lit, SglQuoted, and
+// wordString extracts the target text of a shell word. Lit, SglQuoted, and
 // DblQuoted parts are concatenated, and a plain parameter expansion ($name or
-// ${name}) renders as its source text so the destructive-pattern filter can
-// recognize targets such as $HOME. Every other part (command substitution,
-// brace expansion, parameter expansion with modifiers) contributes nothing,
-// so a dynamic word cannot accidentally match a dangerous target.
+// ${name}) renders as its source text so exact home targets such as $HOME
+// remain recognizable. If any part is dynamic, the word returns an empty
+// string unless its rendered text is an exact home form, including a wildcard
+// suffix; checkDangerousCommand skips that empty result. See
+// TheoryOfShellSecurity.
 func wordString(w *syntax.Word) string {
 	if w == nil {
 		return ""
 	}
 	var sb strings.Builder
+	dynamic := false
+	var scan func(syntax.WordPart)
+	scan = func(part syntax.WordPart) {
+		if quoted, ok := part.(*syntax.DblQuoted); ok {
+			for _, dp := range quoted.Parts {
+				scan(dp)
+			}
+			return
+		}
+		switch part.(type) {
+		case *syntax.Lit, *syntax.SglQuoted:
+		default:
+			dynamic = true
+		}
+	}
 	for _, part := range w.Parts {
+		scan(part)
 		writeWordPartString(&sb, part)
 	}
-	return sb.String()
+	target := sb.String()
+	if dynamic {
+		switch filepath.Clean(target) {
+		case "~", "~/*", "~/**", "$HOME", "$HOME/*", "$HOME/**", "${HOME}", "${HOME}/*", "${HOME}/**":
+			return target
+		default:
+			return ""
+		}
+	}
+	return target
 }
 
 // writeWordPartString writes the literal text of a word part to the builder.

@@ -1,6 +1,11 @@
 package logs
 
-import "testing"
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"testing"
+)
 
 func TestParseCgroupPath(t *testing.T) {
 	tests := []struct {
@@ -84,5 +89,16 @@ func TestToJournalKey(t *testing.T) {
 				t.Fatalf("toJournalKey(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNewLoggerJournalFailureFallsBackToWriter(t *testing.T) {
+	var output bytes.Buffer
+	logger := newLogger(&output, Level{Level: slog.LevelInfo}, true, func() (slog.Handler, error) {
+		return nil, errors.New("journal unavailable")
+	})
+	logger.Info("still logged")
+	if !bytes.Contains(output.Bytes(), []byte("still logged")) {
+		t.Fatalf("log output %q does not contain the message", output.String())
 	}
 }

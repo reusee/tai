@@ -603,7 +603,7 @@ func applyTextEdit(src []byte, h ChangeBlock) ([]byte, error) {
 			if idx > 0 && content[idx-1] != '\n' && !strings.HasPrefix(body, "\n") {
 				body = "\n" + body
 			}
-			if !strings.HasSuffix(body, "\n") {
+			if content[idx] != '\n' && !strings.HasSuffix(body, "\n") {
 				body += "\n"
 			}
 		}
@@ -612,7 +612,7 @@ func applyTextEdit(src []byte, h ChangeBlock) ([]byte, error) {
 		body := h.Body
 		end := idx + len(find)
 		if body != "" {
-			if !strings.HasPrefix(body, "\n") {
+			if content[end-1] != '\n' && !strings.HasPrefix(body, "\n") {
 				body = "\n" + body
 			}
 			if end < len(content) && content[end] != '\n' && !strings.HasSuffix(body, "\n") {

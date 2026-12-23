@@ -230,8 +230,8 @@ func TestUpdateMemoryFromBlockCombinesBlockAndPseudoCall(t *testing.T) {
 	currentMemory := func() (*MemoryEntry, error) {
 		return nil, nil
 	}
-	appendMemory := func(entry *MemoryEntry) error {
-		appended = entry
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		appended = &MemoryEntry{Model: model, Items: update(nil)}
 		return nil
 	}
 
@@ -270,8 +270,8 @@ func TestUpdateMemoryFromBlockDeduplicates(t *testing.T) {
 	currentMemory := func() (*MemoryEntry, error) {
 		return nil, nil
 	}
-	appendMemory := func(entry *MemoryEntry) error {
-		appended = entry
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		appended = &MemoryEntry{Model: model, Items: update(nil)}
 		return nil
 	}
 
@@ -340,8 +340,8 @@ func TestUpdateMemoryFromBlockWithPseudoCallOnly(t *testing.T) {
 	currentMemory := func() (*MemoryEntry, error) {
 		return nil, nil
 	}
-	appendMemory := func(entry *MemoryEntry) error {
-		appended = entry
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		appended = &MemoryEntry{Model: model, Items: update(nil)}
 		return nil
 	}
 
@@ -376,14 +376,15 @@ func TestUpdateMemoryFromBlockWithPseudoCallOnly(t *testing.T) {
 
 func TestUpdateMemoryFromBlockDeletesItems(t *testing.T) {
 	var appended *MemoryEntry
+	currentItems := []string{"user likes Go", "user knows Python", "stale item"}
 	currentMemory := func() (*MemoryEntry, error) {
 		return &MemoryEntry{
 			Model: "test-model",
-			Items: []string{"user likes Go", "user knows Python", "stale item"},
+			Items: currentItems,
 		}, nil
 	}
-	appendMemory := func(entry *MemoryEntry) error {
-		appended = entry
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		appended = &MemoryEntry{Model: model, Items: update(currentItems)}
 		return nil
 	}
 
@@ -421,8 +422,8 @@ func TestUpdateMemoryFromBlockDeleteWinsOverAdd(t *testing.T) {
 	currentMemory := func() (*MemoryEntry, error) {
 		return nil, nil
 	}
-	appendMemory := func(entry *MemoryEntry) error {
-		appended = entry
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		appended = &MemoryEntry{Model: model, Items: update(nil)}
 		return nil
 	}
 
@@ -452,16 +453,61 @@ func TestUpdateMemoryFromBlockDeleteWinsOverAdd(t *testing.T) {
 	}
 }
 
+func TestUpdateMemoryFromBlockKeepsConcurrentAdditions(t *testing.T) {
+	var appended []*MemoryEntry
+	var currentItems []string
+	currentMemory := func() (*MemoryEntry, error) {
+		return &MemoryEntry{Model: "test-model", Items: currentItems}, nil
+	}
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		currentItems = update(currentItems)
+		appended = append(appended, &MemoryEntry{Model: model, Items: currentItems})
+		return nil
+	}
+
+	updateFn := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() generators.GetDefaultGenerator {
+			return func() (generators.Generator, error) {
+				return mockGenerator{}, nil
+			}
+		},
+		func() CurrentMemory { return currentMemory },
+		func() AppendMemory { return appendMemory },
+	).Get[UpdateMemoryFromBlock]()
+
+	textA := "《龘靐 memory\n<memory>\n  <memory-item>A</memory-item>\n</memory>\n龘靐\n"
+	textB := "《龘靐 memory\n<memory>\n  <memory-item>B</memory-item>\n</memory>\n龘靐\n"
+	if err := updateFn("test-model", textA); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateFn("test-model", textB); err != nil {
+		t.Fatal(err)
+	}
+	if len(appended) != 2 {
+		t.Fatalf("expected 2 appended entries, got %d", len(appended))
+	}
+	latest := appended[len(appended)-1]
+	foundA, foundB := false, false
+	for _, item := range latest.Items {
+		foundA = foundA || item == "A"
+		foundB = foundB || item == "B"
+	}
+	if !foundA || !foundB {
+		t.Fatalf("latest profile lost a concurrent addition: %v", latest.Items)
+	}
+}
+
 func TestUpdateMemoryFromBlockDeleteOnlyPersistsEntry(t *testing.T) {
 	var appended *MemoryEntry
+	currentItems := []string{"stale item"}
 	currentMemory := func() (*MemoryEntry, error) {
-		return &MemoryEntry{
-			Model: "test-model",
-			Items: []string{"stale item"},
-		}, nil
+		return &MemoryEntry{Model: "test-model", Items: currentItems}, nil
 	}
-	appendMemory := func(entry *MemoryEntry) error {
-		appended = entry
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
+		appended = &MemoryEntry{Model: model, Items: update(currentItems)}
 		return nil
 	}
 

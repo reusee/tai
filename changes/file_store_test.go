@@ -885,6 +885,52 @@ func TestRootStoreWriteConflictDetection(t *testing.T) {
 	}
 }
 
+func TestRootStoreWriteConflictWithoutContentBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		dropHash     bool
+		wantConflict bool
+	}{
+		{name: "missing content baseline uses mtime", dropHash: true, wantConflict: true},
+		{name: "matching content baseline ignores mtime", wantConflict: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			writeTimes := NewFileWriteTimes()
+			hashes := NewFileHashes()
+			store := NewRootStoreWithSnapshot(root, writeTimes, hashes)
+			if err := store.WriteFile("a.txt", []byte("v1"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			key := filepath.Join(dir, "a.txt")
+			if tc.dropHash {
+				hashes.Delete(key)
+			}
+			info, err := root.Stat("a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			future := info.ModTime().Add(10 * time.Second)
+			if err := os.Chtimes(filepath.Join(dir, "a.txt"), future, future); err != nil {
+				t.Fatal(err)
+			}
+			err = store.WriteFile("a.txt", []byte("v2"), 0644)
+			if tc.wantConflict {
+				if err == nil || !strings.Contains(err.Error(), "write conflict") {
+					t.Fatalf("expected write conflict, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("matching content baseline must allow the write: %v", err)
+			}
+		})
+	}
+}
+
 func TestRootStoreWriteConflictDetectionRepeatedWrites(t *testing.T) {
 	// Multiple applies to the same file must update the recorded last
 	// write time so the next write still matches. See
@@ -1046,6 +1092,57 @@ func TestRootStoreDiskChangeDetection(t *testing.T) {
 	}
 	if _, err := store.ReadFile("a.txt"); !errors.As(err, &diskChanged) {
 		t.Fatalf("expected DiskChangedError for externally deleted file, got: %v", err)
+	}
+}
+
+func TestRootStoreRenameAndRemoveRejectDiskChanges(t *testing.T) {
+	tests := []struct {
+		name   string
+		rename bool
+		mutate string
+	}{
+		{name: "rename source", rename: true, mutate: "a.txt"},
+		{name: "rename destination", rename: true, mutate: "b.txt"},
+		{name: "remove", mutate: "a.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			hashes := NewFileHashes()
+			store := NewRootStoreWithSnapshot(root, NewFileWriteTimes(), hashes)
+
+			if err := root.WriteFile("a.txt", []byte("v1"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			hashes.Set(filepath.Join(dir, "a.txt"), []byte("v1"))
+			if tt.rename {
+				if err := root.WriteFile("b.txt", []byte("old"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				hashes.Set(filepath.Join(dir, "b.txt"), []byte("old"))
+			}
+			if err := os.WriteFile(filepath.Join(dir, tt.mutate), []byte("external"), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			if tt.rename {
+				err = store.Rename("a.txt", "b.txt")
+			} else {
+				err = store.Remove("a.txt")
+			}
+			var diskChanged *DiskChangedError
+			if !errors.As(err, &diskChanged) {
+				t.Fatalf("expected DiskChangedError, got %v", err)
+			}
+			if _, err := root.Stat("a.txt"); err != nil {
+				t.Fatalf("the source must remain after a rejected mutation: %v", err)
+			}
+		})
 	}
 }
 

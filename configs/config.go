@@ -143,7 +143,11 @@ func AppendFamilyStringsConfig(
 // (Decode vs String). Aggregate Config types use AppendStringsConfig
 // and AppendFamilyStringsConfig; multi-value precedence semantics
 // (e.g. flags.HandoffModel's first-non-empty rule) decode by hand.
+// An empty values slice returns ErrValueNotFound.
 func DecodeConfig[T any](values []*cue.Value) (*T, error) {
+	if len(values) == 0 {
+		return nil, ErrValueNotFound
+	}
 	var ret T
 	if err := values[0].Decode(&ret); err != nil {
 		return nil, err

@@ -177,6 +177,16 @@ func TestFollowModelRedirects(t *testing.T) {
 	}
 }
 
+func TestFollowModelRedirectsNormalizesTargets(t *testing.T) {
+	if _, _, err := followModelRedirects("main", "main", ModelRedirects{"main": "/main"}); err == nil {
+		t.Fatal("expected a cycle after normalizing the redirect target")
+	}
+	name, _, err := followModelRedirects("x", "/x", ModelRedirects{"x": "/y"})
+	if err != nil || name != "y" {
+		t.Fatalf("followModelRedirects() = %q, %v; want %q", name, err, "y")
+	}
+}
+
 func TestModelRedirectFlagRegistered(t *testing.T) {
 	// The module provider registers the flag type for flags.Parse without
 	// building the whole generator module graph. dscope accepts a function

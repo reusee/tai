@@ -114,12 +114,14 @@ func (m ModelRedirects) HandleConfig(path string, values []*cue.Value) (any, err
 
 // followModelRedirects applies the redirect rules to one name until no rule
 // matches. requested names the model in a reported error; name is the current
-// name. The returned process records every step taken.
+// name. Names and targets are normalized so raw maps have the same behavior
+// as maps built by the flag and config handlers. The returned process records
+// every step taken.
 func followModelRedirects(requested, name string, redirects ModelRedirects) (string, []string, error) {
+	name = normalizeModelPath(name)
 	if len(redirects) == 0 {
 		return name, nil, nil
 	}
-	name = normalizeModelPath(name)
 	var process []string
 	visited := make(map[string]bool)
 	for {
@@ -135,6 +137,7 @@ func followModelRedirects(requested, name string, redirects ModelRedirects) (str
 			}
 		}
 		visited[name] = true
+		target = normalizeModelPath(target)
 		process = append(process, fmt.Sprintf("model redirect: %q -> %q", name, target))
 		name = target
 	}

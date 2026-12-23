@@ -177,11 +177,11 @@ func (s rootStore) WriteFile(path string, content []byte, perm os.FileMode) erro
 	if err := s.checkDiskChangedBeforeWrite(key, path); err != nil {
 		return err
 	}
-	// When a content baseline exists, the hash check governs: content
-	// comparison has no coarse-mtime false positives, so a matching hash
-	// makes the mtime check redundant noise. Stores without a baseline
-	// keep the mtime check. See TheoryOfDiskChangeDetection.
-	if s.hashes == nil {
+	// When a content baseline exists for this file, the hash check
+	// governs: content comparison has no coarse-mtime false positives,
+	// so a matching hash makes the mtime check redundant noise. Files
+	// without a content baseline keep the mtime check.
+	if s.hashes == nil || !s.hashes.Has(key) {
 		if err := s.checkWriteConflict(key, path); err != nil {
 			return err
 		}
@@ -287,14 +287,19 @@ func (s rootStore) trackedPath(path string) string {
 	return filepath.Clean(full)
 }
 
+// Remove drops the entry so a later recreation of the path is a
+// fresh file with no baseline.
 func (s rootStore) Remove(path string) error {
+	key := s.trackedPath(path)
+	if err := s.checkDiskChangedBeforeWrite(key, path); err != nil {
+		return err
+	}
 	if err := s.root.Remove(path); err != nil {
 		return err
 	}
 	// A removed path can no longer conflict; a later recreation is a
-	// fresh file with no baseline. See TheoryOfWriteConflictDetection
-	// and TheoryOfDiskChangeDetection.
-	key := s.trackedPath(path)
+	// fresh file with no baseline. See TheoryOfWriteConflictDetection and
+	// TheoryOfDiskChangeDetection.
 	if s.writeTimes != nil {
 		s.writeTimes.Delete(key)
 	}
@@ -304,7 +309,21 @@ func (s rootStore) Remove(path string) error {
 	return nil
 }
 
+// Rename preserves the file's mtime and content, so the tracked write
+// time and the content baseline move with the file and the old
+// path's records are dropped. See TheoryOfWriteConflictDetection and
+// TheoryOfDiskChangeDetection.
 func (s rootStore) Rename(oldPath, newPath string) error {
+	oldKey := s.trackedPath(oldPath)
+	if err := s.checkDiskChangedBeforeWrite(oldKey, oldPath); err != nil {
+		return err
+	}
+	newKey := s.trackedPath(newPath)
+	if newPath != oldPath {
+		if err := s.checkDiskChangedBeforeWrite(newKey, newPath); err != nil {
+			return err
+		}
+	}
 	if dir := filepath.Dir(newPath); dir != "." {
 		if err := pathutil.RootMkdirAll(s.root, dir, 0755); err != nil {
 			return err
@@ -318,14 +337,13 @@ func (s rootStore) Rename(oldPath, newPath string) error {
 	// path's records are dropped. See TheoryOfWriteConflictDetection and
 	// TheoryOfDiskChangeDetection.
 	if s.writeTimes != nil {
-		oldKey := s.trackedPath(oldPath)
 		if t, ok := s.writeTimes.Get(oldKey); ok {
 			s.writeTimes.Delete(oldKey)
-			s.writeTimes.Set(s.trackedPath(newPath), t)
+			s.writeTimes.Set(newKey, t)
 		}
 	}
 	if s.hashes != nil {
-		s.hashes.Transfer(s.trackedPath(oldPath), s.trackedPath(newPath))
+		s.hashes.Transfer(oldKey, newKey)
 	}
 	return nil
 }

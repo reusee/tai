@@ -1405,6 +1405,43 @@ func TestApplyTextEditInsertMidlineKeepsInsertedLinesSeparate(t *testing.T) {
 	}
 }
 
+func TestApplyTextEditInsertionWithNewlineAnchor(t *testing.T) {
+	tests := []struct {
+		name string
+		op   string
+		find string
+		want string
+	}{
+		{
+			name: "before leading newline",
+			op:   "INSERT_BEFORE",
+			find: "\nbar",
+			want: "foo\ninserted\nbar",
+		},
+		{
+			name: "after trailing newline",
+			op:   "INSERT_AFTER",
+			find: "foo\n",
+			want: "foo\ninserted\nbar",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := applyTextEdit([]byte("foo\nbar"), ChangeBlock{
+				Op:   tt.op,
+				Find: tt.find,
+				Body: "inserted",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Fatalf("applyTextEdit() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestApplyChangeBlockNewFileEndsWithNewline(t *testing.T) {
 	applyChangeBlock := newTestScope(t).Get[ApplyChangeBlock]()
 	dir := t.TempDir()

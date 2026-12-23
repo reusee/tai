@@ -16,46 +16,69 @@ type Logger struct {
 	*slog.Logger
 }
 
+const TheoryOfLogger = `
+The local writer is enabled outside a systemd service cgroup; inside one,
+records use the journal handler. Journal initialization is always attempted.
+When it fails, the local writer must still receive records: it is created on
+demand if needed, and the error is reported as a warning. Journal
+initialization failure therefore never silently discards records.
+`
+
 func (Module) Logger(
 	writer Writer,
 	level Level,
 ) Logger {
-	var handlers []slog.Handler
-
 	isSystemdService := false
 	cgroupPath, err := getCgroupPath()
 	if err == nil {
 		isSystemdService = isSystemdServiceCgroup(cgroupPath)
 	}
+	return newLogger(writer, level, isSystemdService, func() (slog.Handler, error) {
+		return slogjournal.NewHandler(&slogjournal.Options{
+			ReplaceGroup: func(key string) string {
+				return toJournalKey(key)
+			},
+			ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+				a.Key = toJournalKey(a.Key)
+				return a
+			},
+		})
+	})
+}
 
-	// local
-	var terminalHandler slog.Handler
-	if !isSystemdService {
-		terminalHandler = slog.NewTextHandler(
+func newLogger(
+	writer Writer,
+	level Level,
+	isSystemdService bool,
+	newJournalHandler func() (slog.Handler, error),
+) Logger {
+	var handlers []slog.Handler
+	newTerminalHandler := func() slog.Handler {
+		return slog.NewTextHandler(
 			writer,
 			&slog.HandlerOptions{
 				Level: level.Level,
 			},
 		)
+	}
+
+	// local
+	var terminalHandler slog.Handler
+	if !isSystemdService {
+		terminalHandler = newTerminalHandler()
 		handlers = append(handlers, terminalHandler)
 	}
 
 	// systemd journal
-	journalHandler, err := slogjournal.NewHandler(&slogjournal.Options{
-		ReplaceGroup: func(key string) string {
-			return toJournalKey(key)
-		},
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			a.Key = toJournalKey(a.Key)
-			return a
-		},
-	})
+	journalHandler, err := newJournalHandler()
 	if err != nil {
-		if terminalHandler != nil {
-			record := slog.NewRecord(time.Now(), slog.LevelWarn, "new systemd journal handler", 0)
-			record.Add("error", err)
-			_ = terminalHandler.Handle(context.Background(), record)
+		if terminalHandler == nil {
+			terminalHandler = newTerminalHandler()
+			handlers = append(handlers, terminalHandler)
 		}
+		record := slog.NewRecord(time.Now(), slog.LevelWarn, "new systemd journal handler", 0)
+		record.Add("error", err)
+		_ = terminalHandler.Handle(context.Background(), record)
 	} else {
 		handlers = append(handlers, journalHandler)
 	}

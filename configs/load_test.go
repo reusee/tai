@@ -56,3 +56,9 @@ secondary: "second"`), 0644); err != nil {
 		t.Fatalf("expected %q (last path wins), got %q", "second", config.Value)
 	}
 }
+
+func TestDecodeConfigEmptyValues(t *testing.T) {
+	if _, err := DecodeConfig[string](nil); err != ErrValueNotFound {
+		t.Fatalf("DecodeConfig(nil) error = %v, want %v", err, ErrValueNotFound)
+	}
+}

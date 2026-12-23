@@ -57,6 +57,12 @@ temporary file and renamed over the target. The profile path may be a
 symlink, in which case the symlink target is resolved so updates follow the
 link.
 
+AppendMemory owns the whole read-modify-write transaction: it holds the lock
+while reading the latest profile, calls the supplied update callback once with
+that profile's items for the model, and writes the result. Callers must not
+read the profile separately to compute an update; doing so loses concurrent
+additions.
+
 A fact-only policy governs what is recorded: only information the user
 explicitly expresses or that is confirmed by objective facts.
 `
@@ -73,7 +79,7 @@ type MemoryEntry struct {
 
 type CurrentMemory func() (*MemoryEntry, error)
 
-type AppendMemory func(*MemoryEntry) error
+type AppendMemory func(model string, update func(currentItems []string) []string) error
 
 func (Module) Memory(
 	getDefaultGenerator generators.GetDefaultGenerator,
@@ -165,7 +171,7 @@ func (Module) Memory(
 		return nil, nil
 	}
 
-	appendMemory := func(entry *MemoryEntry) error {
+	appendMemory := func(model string, update func(currentItems []string) []string) error {
 		filePath, err := resolvePath()
 		if err != nil {
 			return err
@@ -186,6 +192,18 @@ func (Module) Memory(
 		m, err := readMemory(filePath)
 		if err != nil {
 			return err
+		}
+		var currentItems []string
+		for _, entry := range slices.Backward(m.Entries) {
+			if entry.Model == model {
+				currentItems = entry.Items
+				break
+			}
+		}
+		entry := &MemoryEntry{
+			Time:  time.Now(),
+			Model: model,
+			Items: update(currentItems),
 		}
 		m.Entries = append(m.Entries, entry)
 		if err := writeMemory(filePath, m); err != nil {
@@ -275,13 +293,12 @@ func parseMemoryUpdate(text string) (memoryUpdate, error) {
 // UpdateMemoryFromBlock is a dscope-provided function that extracts memory
 // additions and deletions from memory blocks and textual pseudo-calls in the
 // assistant output, then merges them with the current profile and persists
-// the result. The dscope-provided dependencies (CurrentMemory, AppendMemory)
-// are injected at provider resolution time; only the runtime values (model,
-// assistantText) are passed as function arguments. See TheoryOfMemory.
+// the result. The dscope-provided dependency (AppendMemory) is injected at
+// provider resolution time; only the runtime values (model, assistantText)
+// are passed as function arguments. See TheoryOfMemory.
 type UpdateMemoryFromBlock func(model string, assistantText string) error
 
 func (Module) UpdateMemoryFromBlock(
-	currentMemory CurrentMemory,
 	appendMemory AppendMemory,
 	logger logs.Logger,
 ) UpdateMemoryFromBlock {
@@ -304,24 +321,10 @@ func (Module) UpdateMemoryFromBlock(
 		update.Adds = deduplicateStrings(update.Adds)
 		update.Deletes = deduplicateStrings(update.Deletes)
 
-		current, err := currentMemory()
-		if err != nil {
-			logger.ErrorContext(context.Background(), "memory: read current memory failed",
-				"model", model,
-				"err", err,
-			)
-			return err
-		}
-		var currentItems []string
-		if current != nil {
-			currentItems = current.Items
-		}
-		finalItems := mergeMemoryItems(currentItems, update)
-
-		if err := appendMemory(&MemoryEntry{
-			Time:  time.Now(),
-			Model: model,
-			Items: finalItems,
+		var finalItems []string
+		if err := appendMemory(model, func(currentItems []string) []string {
+			finalItems = mergeMemoryItems(currentItems, update)
+			return finalItems
 		}); err != nil {
 			logger.ErrorContext(context.Background(), "memory: write failed",
 				"model", model,

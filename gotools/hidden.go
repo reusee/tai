@@ -287,5 +287,9 @@ func packageDirOfImportPath(importPath, modulePath, moduleRoot string) string {
 func dirContainsDir(dir, target string) bool {
 	dir = filepath.Clean(dir)
 	target = filepath.Clean(target)
-	return target == dir || strings.HasPrefix(target, dir+string(filepath.Separator))
+	rel, err := filepath.Rel(dir, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

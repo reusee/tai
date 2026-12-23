@@ -83,6 +83,16 @@ func (Module) GetProxyURL(
 
 type GetProxyDialer func() (Dialer, error)
 
+const TheoryOfHTTPProxy = `
+HTTP proxy URLs are supported because HTTP_PROXY and proxy configuration
+accept them. A CONNECT tunnel is established by the dialer, which honors
+dialing deadlines and context cancellation. Cancellation aborts only an
+unfinished handshake; a successfully established tunnel is not closed by
+later cancellation. The dialer preserves target data sent with the proxy
+response. URL credentials authenticate to the proxy. Other schemes retain
+proxy.FromURL behavior.
+`
+
 func (Module) GetProxyDialer(
 	getURL GetProxyURL,
 ) GetProxyDialer {
@@ -94,6 +104,9 @@ func (Module) GetProxyDialer(
 			return nil, err
 		}
 		if u != nil {
+			if u.Scheme == "http" {
+				return newHTTPConnectDialer(u, direct)
+			}
 			var proxyDialer proxy.Dialer
 			proxyDialer, err = proxy.FromURL(u, direct)
 			if err != nil {

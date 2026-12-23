@@ -679,6 +679,17 @@ func TestKeptWritable(t *testing.T) {
 	}
 }
 
+// TestPathContainmentRoot checks that the root directory contains every
+// absolute path beneath it. A prefix test must handle "/" explicitly.
+func TestPathContainmentRoot(t *testing.T) {
+	if !beneathAny("/home/u/proj", []string{"/"}) {
+		t.Error("beneathAny should treat every absolute path as beneath /")
+	}
+	if !hidesWritable("/", []string{"/tmp/tai-work-dir"}) {
+		t.Error("hidesWritable should treat / as hiding a writable directory beneath it")
+	}
+}
+
 // TestPackageBuildsOnNonLinux guards the portability the package's own
 // structure promises: container_other.go stubs MaybeRunInContainer precisely
 // so the package compiles outside Linux, and the files without a build tag

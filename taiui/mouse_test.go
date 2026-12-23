@@ -46,6 +46,11 @@ func TestParseMouseKey(t *testing.T) {
 		"plain@1,2",        // missing the mouse prefix
 		"mouse-@1,2",       // empty event kind
 		"mouse-shift-@1,2", // modifiers only, no event kind
+		"mouse-shift@1,2",  // bare modifier, no event kind
+		"mouse-alt@1,2",    // bare modifier, no event kind
+		"mouse-ctrl@1,2",   // bare modifier, no event kind
+		"mouse-left@-1,2",  // negative x coordinate
+		"mouse-left@1,-2",  // negative y coordinate
 	} {
 		if _, _, _, ok := ParseMouseKey(bad); ok {
 			t.Fatalf("expected %q to be invalid", bad)

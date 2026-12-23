@@ -76,6 +76,28 @@ func TestWritableDirsIncludesTaiDir(t *testing.T) {
 	}
 }
 
+func TestIsWritablePathAdmitsRootWorkingDirectory(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := string(filepath.Separator)
+	if volume := filepath.VolumeName(cwd); volume != "" {
+		root = volume + root
+	}
+	t.Chdir(root)
+	t.Setenv(taiDirEnv, filepath.Join(root, "tai-dir-env-does-not-exist"))
+
+	probe := filepath.Join(root, "tai-root-cwd-probe-does-not-exist")
+	writable, err := IsWritablePath(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !writable {
+		t.Fatalf("IsWritablePath(%q) = false with root working directory", probe)
+	}
+}
+
 // TestSetTaiDirIgnoresEmpty checks that an unresolved tai dir leaves the
 // environment alone instead of recording an empty value that every reader
 // would have to filter.

@@ -53,8 +53,8 @@ together, so a start that sets none of the variables pays one toolchain
 start instead of three, and a start that sets every variable pays none.
 
 A resolved value enters the set only while it still names an existing
-directory: the writable check matches paths by prefix, so a stale entry
-would admit a path that no longer exists.
+directory: the writable check matches paths by directory containment, so a
+stale entry would admit a path that no longer exists.
 
 The Landlock layer (see TheoryOfLandlock in landlock_linux.go) does not
 call WritableDirs: it consumes the pre-namespace-resolved environment
@@ -173,9 +173,14 @@ func IsWritablePath(path string) (bool, error) {
 	}
 	path = resolvePathSymlinks(path)
 
+	within := func(dir string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+
 	// Check CWD first (resolved fresh, not cached, because CWD can
 	// change during execution — e.g., tests that os.Chdir).
-	if path == cwd || strings.HasPrefix(path, cwd+string(filepath.Separator)) {
+	if within(cwd) {
 		return true, nil
 	}
 
@@ -184,14 +189,14 @@ func IsWritablePath(path string) (bool, error) {
 	// module subdirectory. See TheoryOfWritableDirs.
 	if taiDir := resolveTaiDir(); taiDir != "" {
 		resolved := resolvePathSymlinks(taiDir)
-		if path == resolved || strings.HasPrefix(path, resolved+string(filepath.Separator)) {
+		if within(resolved) {
 			return true, nil
 		}
 	}
 
 	// Check static writable dirs (cached, do not change during execution).
 	for _, wDir := range cachedCanonicalStaticWritableDirs() {
-		if path == wDir || strings.HasPrefix(path, wDir+string(filepath.Separator)) {
+		if within(wDir) {
 			return true, nil
 		}
 	}

@@ -101,3 +101,41 @@ func TestValidateShellCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateShellCommandDynamicRMTarget(t *testing.T) {
+	tests := []string{
+		"rm -rf /usr$TARGET",
+		"rm -rf /usr$(printf target)",
+		"rm -rf /usr$HOME",
+		"rm -rf ./*$(printf target)",
+		"rm -rf ${HOME:-/tmp}",
+		"rm -rf ${HOME#/tmp}",
+		"rm -rf ${HOME[0]}",
+		"rm -rf ${#HOME}",
+		"rm -rf ${!HOME}",
+		"rm -rf ${HOME:-/tmp}/*",
+	}
+	for _, cmd := range tests {
+		if err := ValidateShellCommand(cmd); err != nil {
+			t.Errorf("ValidateShellCommand(%q) = %v, want nil", cmd, err)
+		}
+	}
+}
+
+func TestValidateShellCommandRepeatedGlobStars(t *testing.T) {
+	tests := []string{
+		"rm -rf **",
+		"rm -rf /**",
+		"rm -rf /usr/**",
+		"rm -rf ./**",
+		"rm -rf ../**",
+		"rm -rf ~/**",
+		"rm -rf $HOME/**",
+		"rm -rf ${HOME}/**",
+	}
+	for _, cmd := range tests {
+		if err := ValidateShellCommand(cmd); err == nil {
+			t.Errorf("ValidateShellCommand(%q) = nil, want error", cmd)
+		}
+	}
+}

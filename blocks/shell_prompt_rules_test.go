@@ -69,3 +69,12 @@ func TestShellPromptCoversValidatorRules(t *testing.T) {
 		}
 	}
 }
+
+func TestShellPromptCoversRepeatedGlobRMTarget(t *testing.T) {
+	if err := security.ValidateShellCommand("rm -rf $HOME/**"); err == nil {
+		t.Fatal("the validator must reject repeated glob stars")
+	}
+	if !strings.Contains(shellStructuralRules, "Repeated glob stars") {
+		t.Fatal("the structural rules must name repeated glob stars")
+	}
+}

@@ -8,10 +8,6 @@ import (
 	"go.starlark.net/starlark"
 )
 
-// toStarlarkValue converts a Go value to its Starlark counterpart.
-// Only nil and []byte need a dedicated case: every other supported type
-// is dispatched by kind in the reflect fallback below, which produces
-// the same value the concrete cases would.
 func toStarlarkValue(v any) starlark.Value {
 	switch v := v.(type) {
 
@@ -60,6 +56,10 @@ func toStarlarkValue(v any) starlark.Value {
 		return starlark.Float(value.Float())
 
 	case reflect.Slice, reflect.Array:
+		if value.Kind() == reflect.Slice && value.Type().Elem().Kind() == reflect.Uint8 {
+			// Named byte slices have the same Starlark representation as []byte.
+			return starlark.Bytes(value.Bytes())
+		}
 		l := value.Len()
 		elems := make([]starlark.Value, l)
 		for i := range l {

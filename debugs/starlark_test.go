@@ -117,6 +117,14 @@ func TestToStarlarkValueUintptr(t *testing.T) {
 	}
 }
 
+func TestToStarlarkValueNamedBytes(t *testing.T) {
+	type namedBytes []byte
+	got := toStarlarkValue(namedBytes("abc"))
+	if _, ok := got.(starlark.Bytes); !ok {
+		t.Fatalf("toStarlarkValue(namedBytes) = %T (%v), want starlark.Bytes", got, got)
+	}
+}
+
 func TestToStarlarkValueMapKeyError(t *testing.T) {
 	type key struct{ Name string }
 	defer func() {

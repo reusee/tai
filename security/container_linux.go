@@ -411,7 +411,7 @@ func keptWritable(mountPoint string, writable []string) bool {
 // See TheoryOfContainerIsolation.
 func beneathAny(path string, dirs []string) bool {
 	for _, dir := range dirs {
-		if path == dir || strings.HasPrefix(path, dir+"/") {
+		if path == dir || (dir == "/" && strings.HasPrefix(path, "/")) || strings.HasPrefix(path, dir+"/") {
 			return true
 		}
 	}
@@ -424,7 +424,7 @@ func beneathAny(path string, dirs []string) bool {
 // skipped instead. See TheoryOfContainerIsolation.
 func hidesWritable(dir string, writable []string) bool {
 	for _, w := range writable {
-		if w == dir || strings.HasPrefix(w, dir+"/") {
+		if w == dir || (dir == "/" && strings.HasPrefix(w, "/")) || strings.HasPrefix(w, dir+"/") {
 			return true
 		}
 	}

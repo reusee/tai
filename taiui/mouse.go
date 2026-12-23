@@ -33,14 +33,6 @@ taiui mouse interaction theory:
   not the drag is inert to swipes.
 `
 
-// ParseMouseKey splits a mouse key name emitted by ReadKeys into its
-// event kind and 0-based cell coordinates: "mouse-left@12,34" returns
-// ("left", 12, 34, true). The leading keyboard-modifier segments of the
-// name are folded away, so "mouse-ctrl-wheel-up@12,34" returns
-// ("wheel-up", 12, 34, true): the emission places the modifier segments
-// directly after the mouse- prefix, and a modifier segment must never
-// hide the event kind every consumer routes by. See
-// TheoryOfMouseInteraction and TheoryOfMouseInput.
 func ParseMouseKey(key string) (event string, x, y int, ok bool) {
 	name, coord, found := strings.Cut(key, "@")
 	if !found || name == "" {
@@ -51,7 +43,8 @@ func ParseMouseKey(key string) (event string, x, y int, ok bool) {
 		return "", 0, 0, false
 	}
 	event = trimMouseModifiers(event)
-	if event == "" {
+	if event == "" || event == "shift" || event == "alt" || event == "ctrl" {
+		// A modifier without an event kind is not emitted by ReadKeys.
 		return "", 0, 0, false
 	}
 	xStr, yStr, found := strings.Cut(coord, ",")
@@ -59,10 +52,10 @@ func ParseMouseKey(key string) (event string, x, y int, ok bool) {
 		return "", 0, 0, false
 	}
 	var err error
-	if x, err = strconv.Atoi(xStr); err != nil {
+	if x, err = strconv.Atoi(xStr); err != nil || x < 0 {
 		return "", 0, 0, false
 	}
-	if y, err = strconv.Atoi(yStr); err != nil {
+	if y, err = strconv.Atoi(yStr); err != nil || y < 0 {
 		return "", 0, 0, false
 	}
 	return event, x, y, true

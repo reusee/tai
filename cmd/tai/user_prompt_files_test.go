@@ -90,7 +90,7 @@ func TestAICommandDefsForkNoDirectoryFallback(t *testing.T) {
 			}
 		},
 		func() memories.AppendMemory {
-			return func(*memories.MemoryEntry) error { return nil }
+			return func(model string, update func(currentItems []string) []string) error { return nil }
 		},
 	).Get[UserPrompt]()
 	if len(userPrompt) != 0 {
