@@ -1447,6 +1447,10 @@ func (t *TUI) handleKey(key string) bool {
 		t.scroll(-1)
 	case key == "down":
 		t.scroll(1)
+	case key == "left":
+		t.hscrollTree(-1)
+	case key == "right":
+		t.hscrollTree(1)
 	case key == "pageup":
 		t.pageScroll(-1)
 	case key == "pagedown":

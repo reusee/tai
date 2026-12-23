@@ -164,6 +164,7 @@ var tuiHelpLines = []string{
 	"tab\tcycle focus among expanded tabs",
 	"s\ttoggle vertical / horizontal split",
 	"up / down\tscroll focused pane",
+	"left / right\tscroll the focused Tree pane's content horizontally",
 	"page up / down\tscroll focused pane by page",
 	"home / end\tjump to start / end of focused pane",
 	"[ / ]\tjump to previous / next section start or end",

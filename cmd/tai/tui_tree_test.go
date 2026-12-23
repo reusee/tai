@@ -1893,3 +1893,142 @@ func TestTreeNarrowPaneDefaultsToStream(t *testing.T) {
 		t.Fatalf("an explicit choice must override the width default, got %v", displayTexts(narrow))
 	}
 }
+
+// TestTreeHorizontalScroll verifies the left and right keys: they scroll
+// the Tree pane's content column horizontally, leaving the structure
+// prefix — the subtree control, the type fragment, and the fold slot —
+// in place; the offset clamps to the widest content the display found,
+// so the tail of a truncated header comes into view; and the keys are
+// inert when another tab holds the focus. See TheoryOfTreeTab.
+func TestTreeHorizontalScroll(t *testing.T) {
+	tui := newTUIForTest()
+	content := "HEAD-" + strings.Repeat("x", 120) + "-TAIL"
+	tr, err := tree.New().Write("root", "long-1", tree.TypeUser, tree.AuthorUser, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui.treeView = tr
+	tui.mu.Lock()
+	tui.width, tui.height = 80, 25
+	tui.tabs.Expanded[0] = true
+	tui.tabs.Focus = 0
+	box := tui.tabs.Boxes(tui.width, tui.height)[0]
+	contentWidth := treeContentWidth(box.Width())
+	display := tui.treeDisplay(contentWidth, panelStyle.BaseBG)
+	if len(display) != 1 {
+		t.Fatalf("expected one row, got %d", len(display))
+	}
+	before := display[0].Text
+	if !strings.Contains(before, "…") || strings.Contains(before, "TAIL") {
+		t.Fatalf("expected the header truncated before the tail, got %q", before)
+	}
+	hMax := tui.treeTab.hMax
+	align := tui.treeTab.align
+	tui.mu.Unlock()
+	if hMax == 0 {
+		t.Fatal("expected a horizontal scroll extent")
+	}
+
+	// The right key moves the content window by one step while the
+	// structure prefix stays fixed.
+	tui.handleKey("right")
+	tui.mu.Lock()
+	display = tui.treeDisplay(contentWidth, panelStyle.BaseBG)
+	offset := tui.treeTab.hOffset
+	tui.mu.Unlock()
+	if offset != treeHScrollStep {
+		t.Fatalf("expected offset %d after one right press, got %d", treeHScrollStep, offset)
+	}
+	if display[0].Text == before {
+		t.Fatalf("the right key must scroll the content, got %q", display[0].Text)
+	}
+	options := taiui.DisplayWidthOptions()
+	headBefore, _ := treeSplitColumns(before, align.contentX, options)
+	headAfter, _ := treeSplitColumns(display[0].Text, align.contentX, options)
+	if headBefore != headAfter {
+		t.Fatalf("the structure prefix must stay fixed, got %q and %q", headBefore, headAfter)
+	}
+
+	// The offset clamps to the widest content: repeated right presses
+	// bring the tail into view and never scroll past it.
+	for i := 0; i < 200; i++ {
+		tui.handleKey("right")
+	}
+	tui.mu.Lock()
+	display = tui.treeDisplay(contentWidth, panelStyle.BaseBG)
+	clamped := tui.treeTab.hOffset
+	tui.mu.Unlock()
+	if clamped != hMax {
+		t.Fatalf("expected the offset clamped to %d, got %d", hMax, clamped)
+	}
+	if !strings.Contains(display[0].Text, "-TAIL") {
+		t.Fatalf("expected the content tail at the clamp, got %q", display[0].Text)
+	}
+
+	// The left keys return to the first column, and another focus
+	// ignores the keys.
+	for i := 0; i < 200; i++ {
+		tui.handleKey("left")
+	}
+	tui.mu.Lock()
+	if tui.treeTab.hOffset != 0 {
+		t.Fatalf("expected the offset back at 0, got %d", tui.treeTab.hOffset)
+	}
+	tui.tabs.Focus = 1
+	tui.mu.Unlock()
+	tui.handleKey("right")
+	tui.mu.Lock()
+	offset = tui.treeTab.hOffset
+	tui.mu.Unlock()
+	if offset != 0 {
+		t.Fatalf("the right key must be inert outside the Tree tab's focus, got offset %d", offset)
+	}
+}
+
+// TestTreeHorizontalScrollKeepsBody verifies that the horizontal offset
+// windows only the one-line rows: an expanded node's wrapped body keeps
+// its full text while the headers scroll, and body rows never blank out
+// because of the offset. See TheoryOfTreeTab.
+func TestTreeHorizontalScrollKeepsBody(t *testing.T) {
+	tui := newTUIForTest()
+	tr, err := tree.New().WriteAll(
+		tree.WriteOp{Parent: "root", Name: "wide-1", Type: tree.TypeUser, Author: tree.AuthorUser,
+			Content: "short\nbody line\n\n" + strings.Repeat("z", 120)},
+		tree.WriteOp{Parent: "root", Name: "wide-2", Type: tree.TypeModel, Author: tree.AuthorModel,
+			Content: "other-" + strings.Repeat("y", 120)},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui.treeView = tr
+	tui.mu.Lock()
+	defer tui.mu.Unlock()
+	tui.width, tui.height = 80, 25
+	tui.tabs.Expanded[0] = true
+	tui.tabs.Focus = 0
+	tui.toggleTreeNodeByName("wide-1")
+	box := tui.tabs.Boxes(tui.width, tui.height)[0]
+	contentWidth := treeContentWidth(box.Width())
+	display := tui.treeDisplay(contentWidth, panelStyle.BaseBG)
+	// The collapsed second node gives the pane its horizontal extent.
+	if tui.treeTab.hMax == 0 {
+		t.Fatal("expected a horizontal scroll extent")
+	}
+	// Three steps move the window past the short body line's width.
+	for i := 0; i < 3; i++ {
+		tui.treeTab.hOffset = min(tui.treeTab.hOffset+treeHScrollStep, tui.treeTab.hMax)
+		display = tui.treeDisplay(contentWidth, panelStyle.BaseBG)
+	}
+	if tui.treeTab.hOffset <= 9 {
+		t.Fatalf("expected the offset past the short body line's width, got %d", tui.treeTab.hOffset)
+	}
+	found := false
+	for _, line := range display[1:] {
+		if strings.Contains(line.Text, "body line") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the expanded body must keep its text under a horizontal offset, got %v", displayTexts(display))
+	}
+}

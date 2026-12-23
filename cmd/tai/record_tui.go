@@ -74,14 +74,15 @@ Record browser theory (cmd/tai):
   rendering and pointer interaction — the same rows, fold column,
   previews, expansions, and collapse-all — so a record is browsed
   exactly like a live session, except that the tree carries no keyboard
-  focus: the up, down, page, home, and end keys and the wheel scroll its
-  content, matching the generation TUI's pane scrolling, and Enter is
-  inert there. The tree is reconstructed from the recorded operation
-  stream with tree.Replay (records.LoadSessionTree); the pane is one TUI
-  value whose tab layout holds exactly one tab, so the shared paths read
-  the pane's box, scroll state, and row ranges from it and what is drawn
-  is what is pressed. The elapsed timer counts from the record's start,
-  so a row shows how far into the session its node was written.
+  focus: the up, down, left, right, page, home, and end keys and the
+  wheel scroll its content, matching the generation TUI's pane
+  scrolling, and Enter is inert there. The tree is reconstructed from
+  the recorded operation stream with tree.Replay
+  (records.LoadSessionTree); the pane is one TUI value whose tab layout
+  holds exactly one tab, so the shared paths read the pane's box, scroll
+  state, and row ranges from it and what is drawn is what is pressed.
+  The elapsed timer counts from the record's start, so a row shows how
+  far into the session its node was written.
 - The tree view also carries the swipe: a press inside the tree's
   content area anchors a drag-scroll, a button-held drag scrolls the
   record from the press origin, and the release ends it, so a swipe the
@@ -129,6 +130,7 @@ const (
 
 var recordBrowserHelp = []string{
 	"up / down\tmove the record or match selection; scroll the tree",
+	"left / right\tscroll the opened record's tree horizontally",
 	"enter\topen the selected record or match; run the keyword search",
 	"page up / down\ta page of records or matches; a page of tree rows",
 	"home / end\tfirst / last record, match, or row",
@@ -842,6 +844,21 @@ func (b *RecordBrowser) handleKey(key string) bool {
 		b.move(-1)
 	case "down":
 		b.move(1)
+	case "left":
+		// The left and right keys scroll the opened record's tree
+		// horizontally through the same Tree tab window the live
+		// session renders. The list and match views carry no
+		// horizontal scroll. See TheoryOfRecordBrowser and
+		// TheoryOfTreeTab.
+		if b.currentID != 0 && !b.showingMatches {
+			b.syncTreeScroll()
+			b.treePane.hscrollTree(-1)
+		}
+	case "right":
+		if b.currentID != 0 && !b.showingMatches {
+			b.syncTreeScroll()
+			b.treePane.hscrollTree(1)
+		}
 	case "pageup":
 		b.pageMove(-1)
 	case "pagedown":

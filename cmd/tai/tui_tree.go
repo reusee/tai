@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/clipperhouse/displaywidth"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/reusee/tai/taiui"
 	"github.com/reusee/tai/tree"
 )
@@ -182,6 +183,19 @@ Tree tab theory (cmd/tai):
   press folds and re-snapshots again. Nodes that arrive after the
   snapshot keep their type's default — summary nodes return expanded,
   everything else collapsed.
+- The left and right keys scroll the focused Tree pane horizontally:
+  the offset is in display columns and windows the content column of
+  the one-line rows the pane truncates — the headers and the stream
+  previews — so the subtree control column, the depth indent, the type
+  fragment, the fold slot, and the right-aligned time column stay
+  fixed, and the controls a press reaches are the ones drawn. A
+  windowed row whose content continues past the visible window ends
+  with an ellipsis. Wrapped body rows keep their full text, because
+  wrapping already fits them into the pane. The offset clamps to the
+  widest windowed content the last display found, so the keys never
+  scroll past the content. The offset belongs to the pane, not the
+  node: one offset serves every windowed row, and only the focus gate
+  — the Tree tab expanded and focused — admits the keys.
 - Node lines carry no built-in role colors: the configured
   tui.tree_colors rules decide the foreground of every tree line —
   the first rule whose every non-empty field (type, author) matches
@@ -293,13 +307,19 @@ func (m treeViewMode) predicate() func(*tree.Node) bool {
 // in terminal cells. See TheoryOfTreeTab.
 const treeIndentWidth = 2
 
+// treeHScrollStep is the number of display columns one left or right key
+// press scrolls the Tree pane's content column. See TheoryOfTreeTab.
+const treeHScrollStep = 4
+
 // treeCached caches one node's display lines keyed by the render
 // parameters, so a frame re-renders only nodes that are new or
 // repositioned; the global alignment and the expandability derived
 // from it join the cached state, because a wider visible entry
 // re-pads every cached sibling, and the time column's form joins it
-// because a timer click changes one node's header text. See
-// TheoryOfTreeTab.
+// because a timer click changes one node's header text. The horizontal
+// offset joins it because a scroll changes the content column's window,
+// and the node's horizontal extent joins it so the display clamps the
+// offset without recomputing. See TheoryOfTreeTab.
 type treeCached struct {
 	width         int
 	depth         int
@@ -307,6 +327,8 @@ type treeCached struct {
 	expanded      bool
 	timerAbsolute bool
 	align         treeAlignments
+	hOffset       int
+	hMax          int
 	expandable    bool
 	lines         []taiui.Line
 }
@@ -445,6 +467,13 @@ type treeTabState struct {
 	cache            map[string]treeCached
 	rows             []treeRowRange
 	align            treeAlignments
+	// hOffset is the pane's horizontal scroll offset in display columns:
+	// the leftmost content column the pane shows. hMax is the largest
+	// offset the last display allowed. The left and right keys move
+	// hOffset, and every render clamps it to hMax. See
+	// TheoryOfTreeTab.
+	hOffset int
+	hMax    int
 	// collapseAllSaved carries the nodes the last c-key fold had
 	// expanded, so pressing the key again while every node is
 	// collapsed restores them. Nil until the first fold. See
@@ -520,6 +549,29 @@ func treeFoldSlot(expanded bool, options displaywidth.Options) string {
 	return glyph + strings.Repeat(" ", w-options.String(glyph))
 }
 
+// treeSplitColumns splits text before the first cluster that crosses the
+// display column col: the head holds the leading columns and the tail the
+// rest. A col at or beyond the text's width yields the whole text as the
+// head and an empty tail. See TheoryOfTreeTab.
+func treeSplitColumns(text string, col int, options displaywidth.Options) (head, tail string) {
+	if col <= 0 {
+		return "", text
+	}
+	iter := graphemes.FromString(text)
+	width := 0
+	cut := 0
+	for iter.Next() {
+		cluster := iter.Value()
+		w := options.String(cluster)
+		if width+w > col {
+			break
+		}
+		width += w
+		cut += len(cluster)
+	}
+	return text[:cut], text[cut:]
+}
+
 // attemptNumberOf parses the attempt number from an attempt node's
 // content ("attempt 3"). See TheoryOfTreeTab.
 func attemptNumberOf(content string) (int, bool) {
@@ -528,6 +580,19 @@ func attemptNumberOf(content string) (int, bool) {
 		return num, true
 	}
 	return 0, false
+}
+
+// treeWindowText returns the display window [offset, offset+width) of
+// text, truncated with a trailing ellipsis when the text continues past
+// the window, so the result fits width. See TheoryOfTreeTab.
+func treeWindowText(text string, offset, width int, options displaywidth.Options) string {
+	if width < 1 {
+		return ""
+	}
+	if offset > 0 {
+		_, text = treeSplitColumns(text, offset, options)
+	}
+	return displaywidth.TruncateString(text, width, "…")
 }
 
 // paneScrollLocked returns the scroll state of the tab at idx, or nil
@@ -872,41 +937,57 @@ func (t *TUI) treeDisplay(contentWidth int, base taiui.Color) []taiui.Line {
 	}
 	alt := taiui.AltBG(base)
 	t.treeTab.align = align
-	var out []taiui.Line
-	t.treeTab.rows = t.treeTab.rows[:0]
-	index := 0
 	// A folded node hides its whole subtree: the walk stops there, so no
 	// descendant renders and no descendant records a press row. The
 	// search view shows matching paths, which must stay reachable, so it
 	// suspends the fold and the control column paints no glyph there.
 	// See TheoryOfTreeSubtreeFold.
 	folding := !searching
-	var walk func(n *tree.Node, depth int)
-	walk = func(n *tree.Node, depth int) {
-		shade := base
-		if index%2 == 1 {
-			shade = alt
+	var out []taiui.Line
+	hMax := 0
+	build := func() {
+		out = out[:0]
+		t.treeTab.rows = t.treeTab.rows[:0]
+		hMax = 0
+		index := 0
+		var walk func(n *tree.Node, depth int)
+		walk = func(n *tree.Node, depth int) {
+			shade := base
+			if index%2 == 1 {
+				shade = alt
+			}
+			index++
+			lines, expandable, nodeHMax := t.treeNodeLines(n, depth, shade, contentWidth, options, align)
+			hMax = max(hMax, nodeHMax)
+			start := len(out)
+			out = append(out, lines...)
+			children := n.Children()
+			t.treeTab.rows = append(t.treeTab.rows, treeRowRange{
+				name: n.Name, startRow: start, endRow: len(out),
+				expandable: expandable,
+				subtree:    folding && len(children) > 0,
+			})
+			if folding && t.treeTab.subtreeCollapsed[n.Name] {
+				return
+			}
+			for _, c := range children {
+				walk(c, depth+1)
+			}
 		}
-		index++
-		lines, expandable := t.treeNodeLines(n, depth, shade, contentWidth, options, align)
-		start := len(out)
-		out = append(out, lines...)
-		children := n.Children()
-		t.treeTab.rows = append(t.treeTab.rows, treeRowRange{
-			name: n.Name, startRow: start, endRow: len(out),
-			expandable: expandable,
-			subtree:    folding && len(children) > 0,
-		})
-		if folding && t.treeTab.subtreeCollapsed[n.Name] {
-			return
-		}
-		for _, c := range children {
-			walk(c, depth+1)
+		for _, c := range tr.Root().Children() {
+			walk(c, 0)
 		}
 	}
-	for _, c := range tr.Root().Children() {
-		walk(c, 0)
+	build()
+	// The horizontal offset clamps against the content the display
+	// found, so the keys never scroll past the widest row; content that
+	// shrank under the offset rebuilds the display at the clamped
+	// offset. See TheoryOfTreeTab.
+	if t.treeTab.hOffset > hMax {
+		t.treeTab.hOffset = hMax
+		build()
 	}
+	t.treeTab.hMax = hMax
 	return out
 }
 
@@ -944,24 +1025,39 @@ func (t *TUI) treeStreamDisplayWith(contentWidth int, base taiui.Color, tr *tree
 		return a.InsertTime.Compare(b.InsertTime)
 	})
 	var out []taiui.Line
-	t.treeTab.rows = t.treeTab.rows[:0]
-	for i, n := range nodes {
-		shade := base
-		if i%2 == 1 {
-			shade = alt
+	hMax := 0
+	build := func() {
+		out = out[:0]
+		t.treeTab.rows = t.treeTab.rows[:0]
+		hMax = 0
+		for i, n := range nodes {
+			shade := base
+			if i%2 == 1 {
+				shade = alt
+			}
+			elapsed := time.Duration(0)
+			if n.InsertTime.After(t.startTime) {
+				elapsed = n.InsertTime.Sub(t.startTime)
+			}
+			timerText := t.treeTimerText(n, elapsed)
+			lines, nodeHMax := treeStreamNodeLines(n, timerText, shade, contentWidth, options, align, t.treeTab.hOffset)
+			hMax = max(hMax, nodeHMax)
+			start := len(out)
+			out = append(out, lines...)
+			t.treeTab.rows = append(t.treeTab.rows, treeRowRange{
+				name: n.Name, startRow: start, endRow: len(out), expandable: false,
+			})
 		}
-		elapsed := time.Duration(0)
-		if n.InsertTime.After(t.startTime) {
-			elapsed = n.InsertTime.Sub(t.startTime)
-		}
-		timerText := t.treeTimerText(n, elapsed)
-		lines := treeStreamNodeLines(n, timerText, shade, contentWidth, options, align)
-		start := len(out)
-		out = append(out, lines...)
-		t.treeTab.rows = append(t.treeTab.rows, treeRowRange{
-			name: n.Name, startRow: start, endRow: len(out), expandable: false,
-		})
 	}
+	build()
+	// The horizontal offset clamps against the content the display
+	// found; content that shrank under the offset rebuilds the display
+	// at the clamped offset. See TheoryOfTreeTab.
+	if t.treeTab.hOffset > hMax {
+		t.treeTab.hOffset = hMax
+		build()
+	}
+	t.treeTab.hMax = hMax
 	return out
 }
 
@@ -971,43 +1067,62 @@ func (t *TUI) treeStreamDisplayWith(contentWidth int, base taiui.Color, tr *tree
 // truncated to the pane width with the time column right-aligned — the
 // same timer layout the tree rows render, in the form the node's timer
 // currently takes. The row carries the node's configured line color.
-// See TheoryOfTreeTab.
-func treeStreamNodeLines(n *tree.Node, timerText string, shade taiui.Color, contentWidth int, options displaywidth.Options, align treeAlignments) []taiui.Line {
-	text := treeNodeTypeText(n, align, options)
-	if first := treeFirstLine(n); first != "" {
-		text += " " + first
-	}
+// The horizontal offset shifts the preview within its content column,
+// leaving the type fragment and the timer fixed, and the returned count
+// is the row's horizontal extent beyond the visible content column. See
+// TheoryOfTreeTab.
+func treeStreamNodeLines(n *tree.Node, timerText string, shade taiui.Color, contentWidth int, options displaywidth.Options, align treeAlignments, hOffset int) ([]taiui.Line, int) {
+	prefix := treeNodeTypeText(n, align, options)
+	content := treeFirstLine(n)
 	if n.Type == tree.TypeAttempt {
-		text += " " + eventJumpMarker
+		if content != "" {
+			content += " "
+		}
+		content += eventJumpMarker
+	}
+	row := prefix
+	if content != "" {
+		row = prefix + " " + content
 	}
 	timerWidth := options.String(timerText)
 	timerZone := timerWidth + 1
 	wrapWidth := max(contentWidth, 1)
-	if wrapWidth > timerZone {
-		avail := wrapWidth - timerZone
-		text = displaywidth.TruncateString(text, avail, "…")
+	withTimer := wrapWidth > timerZone
+	limit := wrapWidth
+	if withTimer {
+		limit = wrapWidth - timerZone
+	}
+	hMax := 0
+	text := displaywidth.TruncateString(row, limit, "…")
+	if contentAvail := limit - options.String(prefix) - 1; content != "" && contentAvail >= 1 {
+		hMax = max(options.String(content)-contentAvail, 0)
+		text = prefix + " " + treeWindowText(content, hOffset, contentAvail, options)
+		if options.String(text) > limit {
+			text = displaywidth.TruncateString(text, limit, "…")
+		}
+	}
+	if withTimer {
 		pad := wrapWidth - timerWidth - options.String(text)
 		if pad < 1 {
 			pad = 1
 		}
 		text += strings.Repeat(" ", pad) + timerText
-	} else {
-		text = displaywidth.TruncateString(text, wrapWidth, "…")
 	}
 	return []taiui.Line{{
 		Text:    text,
 		Color:   treeLineColor(n),
 		BGColor: shade,
-	}}
+	}}, hMax
 }
 
-func (t *TUI) treeNodeLines(n *tree.Node, depth int, shade taiui.Color, contentWidth int, options displaywidth.Options, align treeAlignments) ([]taiui.Line, bool) {
+func (t *TUI) treeNodeLines(n *tree.Node, depth int, shade taiui.Color, contentWidth int, options displaywidth.Options, align treeAlignments) ([]taiui.Line, bool, int) {
 	expanded := t.treeTab.expanded[n.Name]
 	timerAbsolute := t.treeTab.timerAbsolute[n.Name]
+	hOffset := t.treeTab.hOffset
 	if c, ok := t.treeTab.cache[n.Name]; ok &&
 		c.width == contentWidth && c.depth == depth && c.shade == shade && c.expanded == expanded &&
-		c.timerAbsolute == timerAbsolute && c.align == align {
-		return c.lines, c.expandable
+		c.timerAbsolute == timerAbsolute && c.align == align && c.hOffset == hOffset {
+		return c.lines, c.expandable, c.hMax
 	}
 	elapsed := time.Since(t.startTime)
 	if !n.InsertTime.After(t.startTime) {
@@ -1059,34 +1174,45 @@ func (t *TUI) treeNodeLines(n *tree.Node, depth int, shade taiui.Color, contentW
 		body = append(body, bodyBase...)
 	}
 	lines := make([]taiui.Line, 0, 1+len(body))
-	if wrapWidth > timerZone {
-		// The time column right-aligns on the header row: the header
-		// truncates one timer zone narrower and the residual columns
-		// pad to the timer. See TheoryOfTreeTab.
-		avail := wrapWidth - timerZone
-		text := displaywidth.TruncateString(header, avail, "…")
+	// The header renders in limit columns, and the time column — when
+	// the pane has room for it — occupies the timer zone at the right
+	// edge. The left and right keys scroll only the content column: the
+	// structure prefix, the fold slot, and the timer stay fixed, so the
+	// controls a press reaches are the ones drawn. See
+	// TheoryOfTreeTab.
+	withTimer := wrapWidth > timerZone
+	limit := wrapWidth
+	if withTimer {
+		limit = wrapWidth - timerZone
+	}
+	hMax := 0
+	text := displaywidth.TruncateString(header, limit, "…")
+	if contentAvail := limit - align.contentX; contentAvail >= 1 {
+		head, tail := treeSplitColumns(header, align.contentX, options)
+		hMax = max(options.String(tail)-contentAvail, 0)
+		text = head + treeWindowText(tail, hOffset, contentAvail, options)
+		if options.String(text) > limit {
+			text = displaywidth.TruncateString(text, limit, "…")
+		}
+	}
+	if withTimer {
 		pad := wrapWidth - timerWidth - options.String(text)
 		if pad < 1 {
 			pad = 1
 		}
-		lines = append(lines, taiui.Line{
-			Text:    text + strings.Repeat(" ", pad) + timerText,
-			Color:   color,
-			BGColor: shade,
-		})
-	} else {
-		// A pane too narrow for the timer omits it. See
-		// TheoryOfTreeTab.
-		lines = append(lines, taiui.Line{
-			Text:    displaywidth.TruncateString(header, wrapWidth, "…"),
-			Color:   color,
-			BGColor: shade,
-		})
+		text += strings.Repeat(" ", pad) + timerText
 	}
+	lines = append(lines, taiui.Line{
+		Text:    text,
+		Color:   color,
+		BGColor: shade,
+	})
 	// Body lines start at the content column: preview and body share
 	// one fixed content column, right of the fold column. A pane too
 	// narrow for the content column clamps the pad, so a row never
-	// exceeds the pane width. See TheoryOfTreeTab.
+	// exceeds the pane width. Wrapped body rows keep their full text
+	// under a horizontal offset, because wrapping already fits them
+	// into the pane. See TheoryOfTreeTab.
 	bodyPad := min(align.contentX, max(wrapWidth-1, 0))
 	bodyWrapWidth := max(wrapWidth-bodyPad, 1)
 	bodyIndent := strings.Repeat(" ", bodyPad)
@@ -1105,9 +1231,10 @@ func (t *TUI) treeNodeLines(n *tree.Node, depth int, shade taiui.Color, contentW
 	}
 	t.treeTab.cache[n.Name] = treeCached{
 		width: contentWidth, depth: depth, shade: shade, expanded: expanded,
-		timerAbsolute: timerAbsolute, align: align, expandable: expandable, lines: lines,
+		timerAbsolute: timerAbsolute, align: align, hOffset: hOffset, hMax: hMax,
+		expandable: expandable, lines: lines,
 	}
-	return lines, expandable
+	return lines, expandable, hMax
 }
 
 // treeNodeAtRow returns the node whose recorded row range contains
@@ -1557,6 +1684,27 @@ func (t *TUI) scrollToTreeNode(name string) {
 		sc.Follow = false
 		return
 	}
+}
+
+// hscrollTree moves the Tree pane's horizontal view by delta steps,
+// clamped to the widest content of the last display. Only the focused,
+// expanded Tree tab scrolls; any other focus ignores the key. The
+// caller does not hold t.mu. See TheoryOfTreeTab.
+func (t *TUI) hscrollTree(delta int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	idx := t.tabIndex(tabTree)
+	if idx < 0 || t.tabs.Focus != idx || idx >= len(t.tabs.Expanded) || !t.tabs.Expanded[idx] {
+		return
+	}
+	next := t.treeTab.hOffset + delta*treeHScrollStep
+	if next < 0 {
+		next = 0
+	}
+	if next > t.treeTab.hMax {
+		next = t.treeTab.hMax
+	}
+	t.treeTab.hOffset = next
 }
 
 // treeAtClick handles a left press in the Tree pane: a press on an

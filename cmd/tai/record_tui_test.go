@@ -356,6 +356,64 @@ func TestRecordBrowserTreeSwipe(t *testing.T) {
 	}
 }
 
+// TestRecordBrowserTreeHorizontalScroll verifies that the left and right
+// keys scroll the opened record's tree horizontally through the same
+// Tree tab window the live session renders, the offset clamps to the
+// content, and the list view ignores the keys. See TheoryOfRecordBrowser
+// and TheoryOfTreeTab.
+func TestRecordBrowserTreeHorizontalScroll(t *testing.T) {
+	var out strings.Builder
+	content := "HEAD-" + strings.Repeat("x", 200) + "-TAIL"
+	tr, err := tree.New().WriteAll(tree.WriteOp{
+		Parent: "root", Name: "node-1", Type: tree.TypeUsage,
+		Author: tree.AuthorProgram, Content: content,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newRecordBrowserForTest(
+		func() ([]records.SessionInfo, error) {
+			return []records.SessionInfo{
+				{ID: 1, Command: "next", StartTime: "2026-01-02T03:04:05Z", Status: "success", OpCount: 1},
+			}, nil
+		},
+		func(int64) (*tree.Tree, error) { return tr, nil },
+		0,
+		&out,
+	)
+	b.loadList()
+	// The list view ignores the left and right keys.
+	b.handleKey("right")
+	if off := b.treePane.treeTab.hOffset; off != 0 {
+		t.Fatalf("the list view must ignore the right key, got offset %d", off)
+	}
+	b.openRecord(1)
+	b.render()
+	p := b.treePane
+	p.mu.Lock()
+	hMax := p.treeTab.hMax
+	p.mu.Unlock()
+	if hMax == 0 {
+		t.Fatal("expected a horizontal scroll extent")
+	}
+	// The right key scrolls one step, and the left key returns.
+	b.handleKey("right")
+	if off := p.treeTab.hOffset; off != treeHScrollStep {
+		t.Fatalf("expected the right key to scroll one step, got offset %d", off)
+	}
+	b.handleKey("left")
+	if off := p.treeTab.hOffset; off != 0 {
+		t.Fatalf("expected the left key to scroll back, got offset %d", off)
+	}
+	// Repeated right presses clamp at the content extent.
+	for i := 0; i < 200; i++ {
+		b.handleKey("right")
+	}
+	if off := p.treeTab.hOffset; off != hMax {
+		t.Fatalf("expected the offset clamped to %d, got %d", hMax, off)
+	}
+}
+
 // TestRecordBrowserOpenFailureOpensWithReason verifies that a record whose
 // tree cannot be loaded still opens: the pane states that the record has
 // no nodes and the reason renders at the screen's bottom row, so a listed

@@ -364,6 +364,7 @@ When stdout is a terminal, every generation command runs in a terminal UI. The T
 | `c` | Collapse the focused tab's nodes, or the Output tab's sections |
 | `[`, `]` | Jump to the previous or next output section |
 | `↑`, `↓`, `PageUp`, `PageDown`, `Home`, `End` | Scroll the focused tab |
+| `←`, `→` | Scroll the Tree tab horizontally |
 | `Enter` | Toggle the last expandable tree node |
 | `m` | Turn mouse reporting on or off |
 | `?` | Show or hide the key help |
