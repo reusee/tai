@@ -165,20 +165,16 @@ func TestRunFeedbackUserNodeJoinsNextAttempt(t *testing.T) {
 	})
 }
 
-// TestRunRetryFeedbackUserNodeJoinsRetryAttempt verifies the user-prompt
-// placement rule for the retry path: the retry feedback carrying the
-// handoff-extracted prompt (program author) is the user input the RETRY
-// attempt consumes, so its node joins the retry attempt's node, not the
-// truncated attempt that produced it. See TheoryOfSessionTree.
 func TestRunRetryFeedbackUserNodeJoinsRetryAttempt(t *testing.T) {
 	withRun(t, func(run Run) {
 		callCount := 0
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			if callCount == 1 {
-				// No summary block: the attempt is truncated and retried,
-				// and the fake Handoff supplies the retry prompt.
-				return appendPhase("partial output")
+				// No summary block, above the handoff threshold: the
+				// attempt is truncated and retried, and the fake
+				// Handoff supplies the retry prompt.
+				return appendPhase("partial output " + strings.Repeat("x", minHandoffLength))
 			}
 			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
 		}
@@ -869,15 +865,13 @@ func TestResultCarriesSessionTree(t *testing.T) {
 	})
 }
 
-// TestRunHandoffInputCarriesTreeOutline verifies that the handoff input
-// prefixes the incomplete output with the session tree outline, so the
-// handoff summary carries the session's structure into the retry
-// attempt. See TheoryOfSessionTree.
 func TestRunHandoffInputCarriesTreeOutline(t *testing.T) {
 	withRun(t, func(run Run) {
 		var capturedInput string
 		phaseBuilder := func(g generators.Generator) generators.Phase {
-			return appendPhase("incomplete output without summary")
+			// The output exceeds the handoff threshold, so the handoff
+			// request runs.
+			return appendPhase(strings.Repeat("incomplete output without summary ", 500))
 		}
 		_, err := runOnce(run, RunOptions{
 			Generator: nil,

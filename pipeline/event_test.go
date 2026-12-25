@@ -23,7 +23,9 @@ func TestRunRecordsEventNodes(t *testing.T) {
 			PhaseBuilder: func(g generators.Generator) generators.Phase {
 				callCount++
 				if callCount == 1 {
-					return appendPhase("incomplete output without summary")
+					// The output exceeds the handoff threshold, so the
+					// handoff nodes are recorded.
+					return appendPhase(strings.Repeat("incomplete output without summary ", 500))
 				}
 				return appendPhaseWithUsage("《龘靐 summary\nDone.\n龘靐\n", usage)
 			},

@@ -378,10 +378,12 @@ TheoryOfLoops; every violating attempt is retried from the original
 pre-generation State, whose immutability (see TheoryOfStateImmutability
 in generators/state.go) keeps the retry on a clean snapshot. Change
 blocks from a failed attempt are not applied: the MemoryStore reset on
-retry is covered by TheoryOfStreamingApply. This retry handles
-successful-but-incomplete or non-conforming output; the generator-level
-retry (see TheoryOfRetry in generators) handles transient API
-errors.
+retry is covered by TheoryOfStreamingApply. Output at or below the
+handoff threshold is retried verbatim, with no feedback appended; above
+it the retry carries a handoff summary (see TheoryOfHandoff). This retry
+handles successful-but-incomplete or non-conforming output; the
+generator-level retry (see TheoryOfRetry in generators) handles transient
+API errors.
 
 Completion is detected by checking the externally collected blocks for
 summary kind and the finish reason in the state for abnormal termination.
@@ -397,12 +399,14 @@ next attempt (see TheoryOfHandoff).
 `
 
 const TheoryOfSummaryRetryOnError = `
-Generation errors after partial output retry with a handoff summary of that
-output, and every generation-phase error — missing completion, change-block
-apply failure, or any other phase error — takes the same retry path, so retry
-behavior is consistent regardless of the error type. The retry paths live in
-TheoryOfLoops; the handoff condensation lives in TheoryOfHandoff. Neither is
-repeated here.
+Generation errors after partial output retry, and every generation-phase
+error — missing completion, change-block apply failure, or any other
+phase error — takes the same retry path, so retry behavior is consistent
+regardless of the error type. Output at or below the handoff threshold
+retries verbatim from the pre-request state with no feedback; above it
+the retry carries a handoff summary of that output. The retry paths live
+in TheoryOfLoops; the handoff condensation and its threshold live in
+TheoryOfHandoff. Neither is repeated here.
 `
 
 // GenerateWithResult wraps GenerateWithResultWithStats, discarding the

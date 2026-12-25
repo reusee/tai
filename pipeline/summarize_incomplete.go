@@ -21,6 +21,17 @@ theory text for what the handoff must carry — the preserved thinking, the
 atomicity acknowledgment, and the task-partitioning guidance — and it is
 not repeated here.
 
+The handoff threshold governs when a handoff runs at all. Only output
+that exceeds the threshold — thoughts and body text together — is
+condensed into a handoff. Prefix caching makes a verbatim resend of the
+pre-request state cost only the output, so discarding small output and
+retrying it unchanged is cheaper than generating a handoff. Output at or
+below the threshold is retried directly from the state sent with the
+failed request, with no feedback, error message, or handoff prompt
+appended. The same threshold gates the other handoff paths: the
+synthesized completion summary, and the handoff carried by a terminal
+disk-change or context-exceeded loop end.
+
 All changes are atomic: a truncated or failed attempt applies nothing to
 disk, so there is no completed work on disk and claims that changes took
 effect are hallucinations. The handoff is therefore transient error
@@ -147,10 +158,20 @@ func (Module) HandoffObserver() HandoffObserver {
 	return nil
 }
 
-// minHandoffLength is the minimum number of characters of incomplete output
-// required to warrant a handoff summary. Output shorter than this is retried
-// directly without handoff. See TheoryOfHandoff.
-const minHandoffLength = 100
+// minHandoffLength is the minimum byte size of produced content —
+// thoughts and body text together — that warrants a handoff summary.
+// Prefix caching makes a verbatim retry from the pre-request state cost
+// only the output, so a handoff is worth its extra generation cost only
+// when discarding larger output would cost more. Content at or below the
+// threshold is retried verbatim with no feedback appended.
+// See TheoryOfHandoff.
+const minHandoffLength = 8 << 10
+
+// shouldHandoff reports whether the produced content exceeds the
+// handoff threshold. See TheoryOfHandoff.
+func shouldHandoff(content string) bool {
+	return len(content) > minHandoffLength
+}
 
 // maxHandoffConsecutiveFailures is the goal-mode bound on the handoff
 // retry loop: after this many consecutive failed attempts — a generation
@@ -238,15 +259,6 @@ func createHandoff(
 	return createHandoffWithBound(ctx, logger, handoffGenerators, incompleteText, decorator, observer, 0)
 }
 
-// createHandoffWithBound is the general form of createHandoff:
-// maxConsecutiveFailures bounds the retry loop. Zero keeps the retries
-// unbounded (the non-goal default); a positive bound abandons the handoff
-// after that many consecutive failed attempts — a generation error or a
-// response without a valid handoff block — with an error the codes
-// pipeline treats as fatal for the run, so a goal loop whose model cannot
-// produce a valid handoff is abandoned and the goal runner carries the
-// error into the next loop as corrective feedback. See TheoryOfHandoff
-// and TheoryOfGoalMode.
 func createHandoffWithBound(
 	ctx context.Context,
 	logger logs.Logger,
@@ -256,7 +268,7 @@ func createHandoffWithBound(
 	observer HandoffObserver,
 	maxConsecutiveFailures int,
 ) (*Handoff, error) {
-	if len(strings.TrimSpace(incompleteText)) < minHandoffLength {
+	if !shouldHandoff(incompleteText) {
 		return nil, nil
 	}
 

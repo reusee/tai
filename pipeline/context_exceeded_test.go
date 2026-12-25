@@ -16,7 +16,7 @@ func TestRunContextExceededEndsRun(t *testing.T) {
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			return appendThenErrorPhase(
-				"partial model output",
+				"partial model output "+strings.Repeat("x", minHandoffLength),
 				errors.New(`Error 400: This model's maximum context length is 128000 tokens. However, you requested 130000 tokens.`),
 			)
 		}
@@ -33,7 +33,8 @@ func TestRunContextExceededEndsRun(t *testing.T) {
 			},
 		})
 		// A context-exceeded failure cannot be repaired by retrying
-		// the attempt: the run must end instead. See
+		// the attempt: the run must end instead. The output exceeds
+		// the handoff threshold, so the handoff is produced. See
 		// TheoryOfContextExceededHandoff.
 		var exceededErr *ContextExceededError
 		if err == nil || !errors.As(err, &exceededErr) {

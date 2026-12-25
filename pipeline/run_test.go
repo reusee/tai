@@ -952,13 +952,157 @@ func TestRunRetryOnMissingCompletion(t *testing.T) {
 	})
 }
 
+// TestRunVerbatimRetryBelowThreshold pins the handoff threshold behavior:
+// output at or below the threshold is retried verbatim from the state
+// the failed request was sent with — no feedback, no error text, no
+// handoff request — because prefix caching makes the resend cost only
+// the output. See TheoryOfHandoff and TheoryOfLoops.
+func TestRunVerbatimRetryBelowThreshold(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendPhase("short incomplete output")
+			}
+			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
+		}
+		result, err := runOnce(run, RunOptions{
+			Generator: nil,
+			InitialState: generators.NewPrompts("", []*generators.Content{
+				{Role: generators.RoleUser, Parts: []generators.Part{generators.Text("task input")}},
+			}),
+			PhaseBuilder:             phaseBuilder,
+			RetryOnMissingCompletion: true,
+			MaxRetries:               1,
+			Handoff: func(text string) (*Handoff, error) {
+				t.Fatal("handoff must not run below the threshold")
+				return nil, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 attempts, got %d", callCount)
+		}
+		userContents := 0
+		for c := range result.FinalState.Contents() {
+			if c.Role != generators.RoleUser {
+				continue
+			}
+			userContents++
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok {
+					if strings.Contains(string(text), "retry attempt") || strings.Contains(string(text), "[Session tree]") {
+						t.Fatalf("below-threshold retry must append no feedback, got %q", string(text))
+					}
+				}
+			}
+		}
+		if userContents != 1 {
+			t.Fatalf("below-threshold retry must append no user feedback, got %d user contents", userContents)
+		}
+	})
+}
+
+// TestRunVerbatimRetryOnErrorBelowThreshold pins the same behavior for
+// the error-retry path: short partial output retries from the
+// pre-request state with no error feedback appended.
+// See TheoryOfHandoff and TheoryOfLoops.
+func TestRunVerbatimRetryOnErrorBelowThreshold(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return appendThenErrorPhase("short partial output", errors.New("boom"))
+			}
+			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
+		}
+		result, err := runOnce(run, RunOptions{
+			Generator:    nil,
+			InitialState: generators.NewPrompts("", nil),
+			PhaseBuilder: phaseBuilder,
+			RetryOnError: true,
+			MaxRetries:   1,
+			Handoff: func(text string) (*Handoff, error) {
+				t.Fatal("handoff must not run below the threshold")
+				return nil, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if callCount != 2 {
+			t.Fatalf("expected 2 attempts, got %d", callCount)
+		}
+		for c := range result.FinalState.Contents() {
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok {
+					if strings.Contains(string(text), "boom") || strings.Contains(string(text), "error occurred") {
+						t.Fatalf("below-threshold error retry must append no error feedback, got %q", string(text))
+					}
+				}
+			}
+		}
+	})
+}
+
+// TestRunHandoffThresholdCountsThoughts verifies that the threshold counts
+// the model's reasoning thoughts together with its body text: a short
+// body plus a large thought block exceeds the threshold and triggers a
+// handoff. See TheoryOfHandoff.
+func TestRunHandoffThresholdCountsThoughts(t *testing.T) {
+	withRun(t, func(run Run) {
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				return func(ctx context.Context, state generators.State) (generators.Phase, generators.State, error) {
+					newState, err := state.AppendContent(&generators.Content{
+						Role: generators.RoleModel,
+						Parts: []generators.Part{
+							generators.Thought(strings.Repeat("t", minHandoffLength)),
+							generators.Text("short body"),
+						},
+					})
+					if err != nil {
+						return nil, state, err
+					}
+					return nil, newState, nil
+				}
+			}
+			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
+		}
+		handoffCalled := false
+		_, err := runOnce(run, RunOptions{
+			Generator:                nil,
+			InitialState:             generators.NewPrompts("", nil),
+			PhaseBuilder:             phaseBuilder,
+			RetryOnMissingCompletion: true,
+			MaxRetries:               1,
+			Handoff: func(text string) (*Handoff, error) {
+				handoffCalled = true
+				return &Handoff{Summary: "summary", Prompt: "retry prompt"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !handoffCalled {
+			t.Fatal("expected the handoff to trigger when thoughts push the output past the threshold")
+		}
+	})
+}
+
 func TestRunMissingSummaryRetryIncludesParseErrorFeedback(t *testing.T) {
 	withRun(t, func(run Run) {
 		callCount := 0
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			if callCount == 1 {
-				return appendPhaseWithFlush("《龘靐 change(op=\"MODIFY\", target=\"Foo\", file-path=\"/test.go\")\nfunc Foo() {}\n")
+				return appendPhaseWithFlush("《龘靐 change(op=\"MODIFY\", target=\"Foo\", file-path=\"/test.go\")\nfunc Foo() {}\n" + strings.Repeat("x", minHandoffLength))
 			}
 			return appendPhaseWithFlush("《贞观 summary\nDone.\n贞观\n")
 		}
@@ -1014,16 +1158,19 @@ func TestRunRetryOnTriggeringBlockWithoutSummary(t *testing.T) {
 	// requirement: the summary block is the completion signal, so the
 	// round is retried with feedback naming the missing summary block,
 	// and the triggering block from the failed attempt is discarded —
-	// the model must re-emit it alongside the summary block. See
-	// TheoryOfSummaryCompletionRetry and blocks.TheoryOfSummaryBlocks.
+	// the model must re-emit it alongside the summary block. The output
+	// exceeds the handoff threshold, so the retry carries the feedback.
+	// See TheoryOfSummaryCompletionRetry, TheoryOfHandoff and
+	// blocks.TheoryOfSummaryBlocks.
 	withRun(t, func(run Run) {
 		callCount := 0
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			switch callCount {
 			case 1:
-				// A go-src block with no summary block.
-				return appendPhase("《建安 go-src\nfoo.Bar\n建安\n")
+				// A go-src block with no summary block, above the
+				// handoff threshold.
+				return appendPhase("《建安 go-src\nfoo.Bar\n建安\n" + strings.Repeat("x", minHandoffLength))
 			case 2:
 				// The retry re-emits the go-src block together with
 				// the mandatory summary block.
@@ -1095,7 +1242,7 @@ func TestRunRetryExhaustedAppendsSummaryBlock(t *testing.T) {
 		var successSummaries [][]string
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
-			return appendPhase("always incomplete")
+			return appendPhase("always incomplete " + strings.Repeat("x", minHandoffLength))
 		}
 
 		result, err := runOnce(run, RunOptions{
@@ -1235,11 +1382,6 @@ func TestRunRetryMaxRetries(t *testing.T) {
 	})
 }
 
-// TestRunRetryFeedback verifies the fragments every retry feedback
-// carries — the attempt number, the re-emit instruction, and the
-// session-tree outline — across the missing-completion and error
-// retry paths, and the resume directive of the change-block apply
-// error. See TheoryOfLoops and TheoryOfSessionTree.
 func TestRunRetryFeedback(t *testing.T) {
 	withRun(t, func(run Run) {
 		// assertFeedback joins the user-role texts of the state and
@@ -1269,7 +1411,7 @@ func TestRunRetryFeedback(t *testing.T) {
 			phaseBuilder := func(g generators.Generator) generators.Phase {
 				callCount++
 				if callCount == 1 {
-					return appendPhase("incomplete output without summary")
+					return appendPhase("incomplete output without summary " + strings.Repeat("x", minHandoffLength))
 				}
 				return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
 			}
@@ -1297,7 +1439,7 @@ func TestRunRetryFeedback(t *testing.T) {
 			phaseBuilder := func(g generators.Generator) generators.Phase {
 				callCount++
 				if callCount == 1 {
-					return appendThenErrorPhase("partial output", errors.New("some error"))
+					return appendThenErrorPhase("partial output "+strings.Repeat("x", minHandoffLength), errors.New("some error"))
 				}
 				return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
 			}
@@ -1326,7 +1468,7 @@ func TestRunRetryFeedback(t *testing.T) {
 				callCount++
 				if callCount == 1 {
 					return appendThenErrorPhase(
-						"partial model output",
+						"partial model output "+strings.Repeat("x", minHandoffLength),
 						&changes.ApplyError{Err: errors.New("apply change block MODIFY Foo: parse error")},
 					)
 				}
@@ -1525,8 +1667,10 @@ func TestRunHandoffUsageReachesAttemptUsageLog(t *testing.T) {
 	// in attempt 2's final state — the logged usage (107/20/53/11) is
 	// the main attempt's usage plus the handoff usage. Attempt 1's
 	// truncation injection now also records its own usage entry; the
-	// assertions below target attempt 2's entry. See
-	// TheoryOfHandoffUsageAccounting and TheoryOfUsageLogging.
+	// assertions below target attempt 2's entry. The output exceeds the
+	// handoff threshold, so the handoff request runs. See
+	// TheoryOfHandoff, TheoryOfHandoffUsageAccounting and
+	// TheoryOfUsageLogging.
 	var buf bytes.Buffer
 	logger := logs.Logger{slog.New(slog.NewTextHandler(&buf, nil))}
 	run := dscope.New(
@@ -1553,7 +1697,7 @@ func TestRunHandoffUsageReachesAttemptUsageLog(t *testing.T) {
 		PhaseBuilder: func(g generators.Generator) generators.Phase {
 			callCount++
 			return appendPhaseWithUsage(
-				fmt.Sprintf("incomplete attempt %d output", callCount),
+				strings.Repeat(fmt.Sprintf("incomplete attempt %d output ", callCount), 500),
 				mainUsage,
 			)
 		},
@@ -1588,7 +1732,8 @@ func TestRunHandoffUsageRetryWindowIsPerAttempt(t *testing.T) {
 	// states. The handoff usage injection must window from the failed
 	// attempt's own base: an attempt that errors before emitting a usage
 	// part must not have the prior attempt's usage re-attributed to it.
-	// See TheoryOfHandoffUsageAccounting.
+	// The output exceeds the handoff threshold, so each retry injects
+	// usage. See TheoryOfHandoff and TheoryOfHandoffUsageAccounting.
 	withRun(t, func(run Run) {
 		usage1 := generators.Usage{}
 		usage1.Prompt.TokenCount = 100
@@ -1600,10 +1745,11 @@ func TestRunHandoffUsageRetryWindowIsPerAttempt(t *testing.T) {
 		handoffUsage.Candidates.TokenCount = 3
 		handoffUsage.Thoughts.TokenCount = 1
 
+		padding := strings.Repeat("x", minHandoffLength)
 		texts := []string{
-			"first partial output",
-			"second partial output",
-			"third partial output",
+			"first partial output" + padding,
+			"second partial output" + padding,
+			"third partial output" + padding,
 		}
 		callCount := 0
 		var truncatedStates []generators.State
@@ -1853,7 +1999,7 @@ func TestRunRetryOnErrorWithContent(t *testing.T) {
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			if callCount == 1 {
-				return appendThenErrorPhase("partial model output", errors.New("something went wrong"))
+				return appendThenErrorPhase("partial model output "+strings.Repeat("x", minHandoffLength), errors.New("something went wrong"))
 			}
 			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
 		}
@@ -1908,7 +2054,7 @@ func TestRunRetryOnApplyErrorGuidance(t *testing.T) {
 			callCount++
 			if callCount == 1 {
 				return appendThenErrorPhase(
-					"partial model output",
+					"partial model output "+strings.Repeat("x", minHandoffLength),
 					&changes.ApplyError{Err: errors.New("apply change block MODIFY Foo: target not found")},
 				)
 			}
@@ -1955,7 +2101,7 @@ func TestRunDiskChangeApplyEndsRun(t *testing.T) {
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			return appendThenErrorPhase(
-				"partial model output",
+				"partial model output "+strings.Repeat("x", minHandoffLength),
 				&changes.ApplyError{Err: &changes.DiskChangedError{Path: "a.go"}},
 			)
 		}
@@ -1972,7 +2118,9 @@ func TestRunDiskChangeApplyEndsRun(t *testing.T) {
 			},
 		})
 		// A disk change cannot be repaired by retrying the attempt: the
-		// run must end instead. See TheoryOfDiskChangeHandoff.
+		// run must end instead. The output exceeds the handoff
+		// threshold, so the handoff is produced. See
+		// TheoryOfDiskChangeHandoff.
 		var handoffErr *DiskChangeHandoffError
 		if err == nil || !errors.As(err, &handoffErr) {
 			t.Fatalf("expected DiskChangeHandoffError, got: %v", err)
@@ -2055,7 +2203,7 @@ func TestRunOnAttemptTruncatedCalled(t *testing.T) {
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			if callCount == 1 {
-				return appendPhase("incomplete output without summary")
+				return appendPhase("incomplete output without summary " + strings.Repeat("x", minHandoffLength))
 			}
 			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
 		}
@@ -2093,7 +2241,7 @@ func TestRunRetryPromptIsIncludedDirectly(t *testing.T) {
 		phaseBuilder := func(g generators.Generator) generators.Phase {
 			callCount++
 			if callCount == 1 {
-				return appendPhase("incomplete output without summary")
+				return appendPhase("incomplete output without summary " + strings.Repeat("x", minHandoffLength))
 			}
 			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
 		}

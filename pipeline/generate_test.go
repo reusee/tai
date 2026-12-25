@@ -460,7 +460,7 @@ func TestCreateHandoffCancelledContext(t *testing.T) {
 		responses: []string{"", "", ""},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(ctx, logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatalf("expected nil error when the context is cancelled, got %v", err)
@@ -484,7 +484,7 @@ func TestCreateHandoffRetriesOnGenerationFailure(t *testing.T) {
 		},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -519,7 +519,7 @@ func TestCreateHandoffRetriesWithoutLimit(t *testing.T) {
 		},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -543,7 +543,7 @@ func TestCreateHandoffWithBoundAbandonsAfterConsecutiveFailures(t *testing.T) {
 	// goal runner's next-loop feedback carries the cause. Two failures
 	// followed by a valid block still deliver within the bound. See
 	// TheoryOfHandoff.
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
 
 	errGen := &summarizeRetryMockGenerator{
@@ -598,7 +598,7 @@ func TestCreateHandoffGoalLoopBoundsRetries(t *testing.T) {
 	// (a goal loop's scope) bounds the retries, while the default zero
 	// (non-goal sessions) keeps them unbounded. See TheoryOfHandoff and
 	// TheoryOfGoalMode.
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
 
 	goalGen := &summarizeRetryMockGenerator{
@@ -661,7 +661,7 @@ func TestCreateHandoffLogsErrors(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	logger := logs.Logger{slog.New(slog.NewTextHandler(&buf, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(ctx, logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatalf("expected nil error when the context is cancelled, got %v", err)
@@ -709,7 +709,7 @@ func TestCreateHandoffProvider(t *testing.T) {
 		},
 		func() *records.Recorder { return nil },
 	).Get[CreateHandoff]()
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), longInput)
 	if err != nil {
 		t.Fatal(err)
@@ -733,7 +733,7 @@ func TestCreateHandoffPreservesRawMaterial(t *testing.T) {
 		responses: []string{raw},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -771,7 +771,7 @@ func TestCreateHandoffRejectsPlainTextWithoutBlock(t *testing.T) {
 		},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(ctx, logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatalf("expected nil error when the context is cancelled, got %v", err)
@@ -794,7 +794,7 @@ func TestCreateHandoffParsesHandoffBlockBody(t *testing.T) {
 		},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, longInput, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -865,7 +865,7 @@ func TestCreateHandoffAccumulatesUsageAcrossAttempts(t *testing.T) {
 		},
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
-	input := strings.Repeat("long incomplete text ", 10)
+	input := strings.Repeat("long incomplete text ", 500)
 
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, input, nil, nil)
 	if err != nil {
@@ -905,6 +905,32 @@ func TestCreateHandoffSkipsShortOutput(t *testing.T) {
 	}
 	if gen.calls != 0 {
 		t.Fatalf("expected 0 generator calls for short output, got %d", gen.calls)
+	}
+}
+
+// TestCreateHandoffThreshold pins the threshold boundary: output at or
+// below the threshold triggers no handoff, and output above it does.
+// See TheoryOfHandoff.
+func TestCreateHandoffThreshold(t *testing.T) {
+	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
+	gen := &summarizeRetryMockGenerator{
+		responses: []string{"《黿鼍 handoff\nhandoff text\n黿鼍"},
+	}
+	atThreshold := strings.Repeat("x", minHandoffLength)
+	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, atThreshold, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if handoff != nil || gen.calls != 0 {
+		t.Fatalf("expected no handoff at the threshold, got handoff=%v calls=%d", handoff, gen.calls)
+	}
+	overThreshold := strings.Repeat("x", minHandoffLength+1)
+	handoff, err = createHandoff(context.Background(), logger, []generators.Generator{gen}, overThreshold, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if handoff == nil || handoff.Summary != "handoff text" {
+		t.Fatalf("expected handoff above the threshold, got %+v", handoff)
 	}
 }
 
@@ -953,7 +979,7 @@ func TestCreateHandoffStreamsToDecorator(t *testing.T) {
 	decorator := func(state generators.State) generators.State {
 		return decoratorCapture{State: state, captured: &captured}
 	}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, longInput, decorator, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -988,7 +1014,7 @@ func TestCreateHandoffReportsLifecycle(t *testing.T) {
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
 	obs := &fakeHandoffObserver{}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(context.Background(), logger, []generators.Generator{gen}, longInput, nil, obs)
 	if err != nil {
 		t.Fatal(err)
@@ -1009,7 +1035,7 @@ func TestCreateHandoffReportsLifecycleOnFailure(t *testing.T) {
 	}
 	logger := logs.Logger{slog.New(slog.NewTextHandler(io.Discard, nil))}
 	obs := &fakeHandoffObserver{}
-	longInput := strings.Repeat("long incomplete text ", 10)
+	longInput := strings.Repeat("long incomplete text ", 500)
 	handoff, err := createHandoff(ctx, logger, []generators.Generator{gen}, longInput, nil, obs)
 	if err != nil {
 		t.Fatalf("expected nil error when the context is cancelled, got %v", err)

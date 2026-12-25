@@ -130,31 +130,35 @@ block — whether the generation limit truncated the model mid-stream
 before its closing summary block, the model emitted a summary and
 continued until cut off, or the model ended its response without one —
 or with an abnormal finish reason (e.g., "length" from max-token
-truncation), is retried from the original pre-generation State.
-Truncation often happens because the model attempted too many changes in
-a single turn. When output meets the minimum threshold, the handoff
+truncation), is retried from the original pre-generation State. Output
+at or below the handoff threshold — thoughts and body text together —
+is retried verbatim: the original State is resent with no feedback
+appended, because prefix caching makes the resend cost only the output
+while a handoff would add a generation (see TheoryOfHandoff).
+Truncation often happens because the model attempted too many changes
+in a single turn. When output exceeds the threshold, the handoff
 process creates a self-contained summary carrying forward established
 conclusions, attempted changes, and task-partitioning guidance. The
 retry user prompt explicitly instructs the model to partition extensive
 modifications: implement an initial manageable subset of changes in the
 current response, end with a summary block, and use a continue block to
 carry over the remaining work into subsequent generations, preventing
-repeated truncation loops. Short or empty outputs are retried directly.
-See TheoryOfHandoff.
+repeated truncation loops. See TheoryOfHandoff.
 
 The summary block is non-negotiable: every attempt that ends without a
 summary block is retried when RetryOnMissingCompletion is enabled,
 including attempts whose blocks trigger components (ingest, shell,
 continue, go-test, go-src). No block kind replaces or implies the
-summary. The retry feedback names the violation —
-missingSummaryRetryPrefix when the response simply ended without the
-summary block, incompleteOutputHandoffPrefix when the finish reason
-shows truncation — states the attempt number, and instructs the model to
-re-emit every block it intends to take effect together with the summary
-block, because the failed attempt's blocks were discarded.
+summary. Above the handoff threshold the retry feedback names the
+violation — missingSummaryRetryPrefix when the response simply ended
+without the summary block, incompleteOutputHandoffPrefix when the
+finish reason shows truncation — states the attempt number, and
+instructs the model to re-emit every block it intends to take effect
+together with the summary block, because the failed attempt's blocks
+were discarded.
 
-A missing-summary retry that discards an attempt also reports that
-attempt's parse errors and unavailable kinds, subject to the shared
+A missing-summary retry whose output exceeds the threshold also reports
+that attempt's parse errors and unavailable kinds, subject to the shared
 correction budget. Its parse-error notice follows the retry's
 re-emit-every-intended-block rule; the ordinary correction path keeps
 its warning against re-emitting applied blocks. The discarded attempt
@@ -165,12 +169,15 @@ summary block, the loop synthesizes a summary from the generation's
 output and appends it to the state as a summary block, so the generation
 has a completion signal for the attempt statistics and the display
 front-end's Tree tab. The synthesis applies to every exhausted
-generation, including generations whose blocks trigger components.
+generation whose output exceeds the handoff threshold, including
+generations whose blocks trigger components.
 
-Retry on error: an error after content output retries from the state
-that includes the partial output, appending the error context and the
-handoff summary as user content. Errors before any content output do not
-retry.
+Retry on error: an error after content output retries. Output above the
+handoff threshold retries from the state that includes the partial
+output, appending the error context and the handoff summary as user
+content; output at or below the threshold retries verbatim from the
+pre-generation state with no feedback appended (see TheoryOfHandoff).
+Errors before any content output do not retry.
 
 Context-exceeded termination: an attempt whose error reports that the
 request exceeded the model's context window (generators.IsContextExceeded)
@@ -181,9 +188,10 @@ with a ContextExceededError; the goal runner hands it to the next loop,
 whose fresh scope rebuilds a smaller context. See
 TheoryOfContextExceededHandoff.
 
-Retry feedback states the current attempt number (e.g., "retry attempt
-1 of 3") so the model knows how much budget remains and can prioritize
-correcting the error.
+When a retry carries feedback (output above the threshold), the feedback
+states the current attempt number (e.g., "retry attempt 1 of 3") so the
+model knows how much budget remains and can prioritize correcting the
+error.
 
 Continuity after correction: both the error-retry feedback
 (errorRetryPrefix, covering change-block apply errors) and the
@@ -678,22 +686,18 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 				return generationResult{state: phaseState}, ls.endOnContextExceeded(generationErr, phaseState, attemptBase)
 			}
 			// Retry on any error when content was output during
-			// the attempt. The loop summarizes the incomplete
-			// output, appends both the error context and the
-			// summary as user content so the model can correct
-			// its output, resets per-attempt state via
-			// OnAttemptStart (which resets the MemoryStore,
-			// discarding failed changes), and retries from the
-			// updated state. Errors that occur before any
-			// content is output do not trigger retry. The
-			// feedback states the current attempt number so
-			// the model knows how much retry budget remains.
-			// See TheoryOfLoops.
+			// the attempt. Output above the handoff threshold retries
+			// from the state that includes the partial output with
+			// error context and handoff feedback; output at or below
+			// the threshold retries verbatim from the state the failed
+			// request was sent with, with no feedback appended, since
+			// prefix caching makes the resend cost only the output
+			// (see TheoryOfHandoff). Errors that occur before any
+			// content is output do not trigger retry. See
+			// TheoryOfLoops.
 			if ls.opts.RetryOnError && retry < ls.maxRetries {
 				prevCount := attemptBase
 				if generators.CountContents(phaseState) > prevCount {
-					ls.state = phaseState
-
 					// Record the retry decision as an event node,
 					// immediately, and record the failed attempt's
 					// produced content as its own nodes before the
@@ -706,6 +710,26 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 					ls.writeEventNode("retry", fmt.Sprintf("retry attempt %d/%d: %v",
 						retry+1, ls.maxRetries, generationErr))
 					ls.recordFailedAttemptTree(phaseState, attemptBase)
+
+					// Output at or below the handoff threshold is
+					// retried verbatim from the pre-request state: no
+					// feedback or error text is appended. The
+					// pre-request state is the loop state the attempt
+					// started from, which is not replaced by the
+					// partial state here. See TheoryOfHandoff.
+					incompleteText := ExtractIncompleteOutput(phaseState, prevCount)
+					if !shouldHandoff(incompleteText) {
+						ls.recordAttemptUsage(phaseState, attemptBase, "")
+						if ls.opts.OnAttemptTruncated != nil {
+							if rerr := ls.opts.OnAttemptTruncated(phaseState, ls.state, ""); rerr != nil {
+								generationErr = rerr
+								break
+							}
+						}
+						generationErr = nil
+						continue
+					}
+					ls.state = phaseState
 
 					var retryParts []generators.Part
 					retryParts = append(retryParts, generators.Text(
@@ -727,44 +751,41 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 					summary := ""
 					retryPrompt := ""
 					if ls.opts.Handoff != nil {
-						incompleteText := ExtractIncompleteOutput(phaseState, prevCount)
-						if incompleteText != "" {
-							// Record the handoff request's start
-							// immediately, before the request is
-							// sent, carrying the incomplete output
-							// it condenses. Handoff event nodes
-							// carry the attempt attribution but no
-							// budget figures: handoff generation
-							// itself retries without an attempt
-							// limit, so an "attempt x/y" display
-							// would misrepresent it. See
-							// TheoryOfLoopEvents and
-							// TheoryOfHandoff.
-							ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
-							handoff, handoffErr := ls.opts.Handoff(handoffInput(incompleteText, ls.sessionTree, ls.sessionParent()))
-							if handoffErr == nil && handoff != nil {
-								summary = handoff.Summary
-								retryPrompt = handoff.Prompt
-								// Record the produced handoff: the
-								// summary, the request's raw output,
-								// and its reasoning. See
-								// TheoryOfLoopEvents.
-								ls.writeEventNode("handoff", handoffNodeContent(handoff))
-								// Account the handoff request's own token
-								// spend before the failed attempt is
-								// recorded. The window starts at the
-								// failed attempt's base, so usage
-								// retained from earlier error retries is
-								// never re-attributed to this attempt.
-								// See TheoryOfHandoffUsageAccounting.
-								phaseState = appendHandoffUsage(phaseState, prevCount, handoff.Usage)
-							}
-							// The handoff request's own generator
-							// events (api_error) join the tree
-							// before the retry attempt opens.
-							// See generators.TheoryOfEventRecorder.
-							ls.drainEventSink()
+						// Record the handoff request's start
+						// immediately, before the request is
+						// sent, carrying the incomplete output
+						// it condenses. Handoff event nodes
+						// carry the attempt attribution but no
+						// budget figures: handoff generation
+						// itself retries without an attempt
+						// limit, so an "attempt x/y" display
+						// would misrepresent it. See
+						// TheoryOfLoopEvents and
+						// TheoryOfHandoff.
+						ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
+						handoff, handoffErr := ls.opts.Handoff(handoffInput(incompleteText, ls.sessionTree, ls.sessionParent()))
+						if handoffErr == nil && handoff != nil {
+							summary = handoff.Summary
+							retryPrompt = handoff.Prompt
+							// Record the produced handoff: the
+							// summary, the request's raw output,
+							// and its reasoning. See
+							// TheoryOfLoopEvents.
+							ls.writeEventNode("handoff", handoffNodeContent(handoff))
+							// Account the handoff request's own token
+							// spend before the failed attempt is
+							// recorded. The window starts at the
+							// failed attempt's base, so usage
+							// retained from earlier error retries is
+							// never re-attributed to this attempt.
+							// See TheoryOfHandoffUsageAccounting.
+							phaseState = appendHandoffUsage(phaseState, prevCount, handoff.Usage)
 						}
+						// The handoff request's own generator
+						// events (api_error) join the tree
+						// before the retry attempt opens.
+						// See generators.TheoryOfEventRecorder.
+						ls.drainEventSink()
 					}
 
 					// Record the attempt's token usage, including the
@@ -886,29 +907,42 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 			ls.attempt, ls.attemptInGeneration, ls.maxRetries, truncatedDetail))
 		ls.recordFailedAttemptTree(phaseState, attemptBase)
 
-		// Perform handoff summary on incomplete output if threshold met.
+		// Output at or below the handoff threshold is retried verbatim
+		// from the pre-request state: prefix caching makes the resend
+		// cost only the output, so no feedback is appended (see
+		// TheoryOfHandoff). Above the threshold the handoff condenses
+		// the incomplete output and the retry feedback follows.
 		// attemptBase is both the incomplete-output window and the
 		// usage-injection window: the injection sums this attempt's
 		// own last usage with the handoff spend, never a prior
 		// attempt's. See TheoryOfHandoffUsageAccounting.
+		incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
+		if !shouldHandoff(incompleteText) {
+			ls.recordAttemptUsage(phaseState, attemptBase, "")
+			if ls.opts.OnAttemptTruncated != nil {
+				if rerr := ls.opts.OnAttemptTruncated(phaseState, ls.state, ""); rerr != nil {
+					generationErr = rerr
+					break
+				}
+			}
+			continue
+		}
+
 		summary := ""
 		retryPrompt := ""
 		if ls.opts.Handoff != nil {
-			incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
-			if incompleteText != "" {
-				// Record the handoff request's start immediately. See
-				// TheoryOfLoopEvents.
-				ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
-				handoff, rerr := ls.opts.Handoff(handoffInput(incompleteText, ls.sessionTree, ls.sessionParent()))
-				if rerr == nil && handoff != nil {
-					summary = handoff.Summary
-					retryPrompt = handoff.Prompt
-					// Record the produced handoff. See TheoryOfLoopEvents.
-					ls.writeEventNode("handoff", handoffNodeContent(handoff))
-					phaseState = appendHandoffUsage(phaseState, attemptBase, handoff.Usage)
-				}
-				ls.drainEventSink()
+			// Record the handoff request's start immediately. See
+			// TheoryOfLoopEvents.
+			ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
+			handoff, rerr := ls.opts.Handoff(handoffInput(incompleteText, ls.sessionTree, ls.sessionParent()))
+			if rerr == nil && handoff != nil {
+				summary = handoff.Summary
+				retryPrompt = handoff.Prompt
+				// Record the produced handoff. See TheoryOfLoopEvents.
+				ls.writeEventNode("handoff", handoffNodeContent(handoff))
+				phaseState = appendHandoffUsage(phaseState, attemptBase, handoff.Usage)
 			}
+			ls.drainEventSink()
 		}
 
 		// Record the attempt's token usage, including the injected
@@ -984,14 +1018,15 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 	// When the retry budget is exhausted and the final attempt still
 	// produced no summary block, synthesize a summary from the
 	// generation's output and append it to the state as a summary
-	// block. The synthesis applies to every exhausted generation —
-	// including generations whose blocks trigger components — because
-	// the summary block is mandatory in every response: the attempt
-	// statistics and the display front-end's Tree tab need the
-	// completion signal. See TheoryOfLoops.
+	// block. The synthesis applies to every exhausted generation whose
+	// output exceeds the handoff threshold — including generations
+	// whose blocks trigger components — because the summary block is
+	// mandatory in every response: the attempt statistics and the
+	// display front-end's Tree tab need the completion signal. See
+	// TheoryOfLoops and TheoryOfHandoff.
 	if len(generationSummaries) == 0 && ls.opts.Handoff != nil {
 		incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
-		if incompleteText != "" {
+		if shouldHandoff(incompleteText) {
 			// Record the handoff request's start immediately.
 			// See TheoryOfLoopEvents.
 			ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
@@ -1384,18 +1419,6 @@ func (ls *loopState) recordAttemptUsage(state generators.State, attemptBaseCount
 	ls.logger.InfoContext(ls.ctx, "usage", args...)
 }
 
-// endWithHandoff condenses the interrupted output of a failed attempt
-// into a handoff when one is available, records the failed attempt, and
-// returns the handoff for the caller's terminal error. It is the shared
-// core of the loop's handoff terminations (disk change, context
-// exceeded), so both carry identical bookkeeping. A run whose
-// first-attempt policy applies requests no handoff: the caller still
-// wraps the cause in its handoff error, so the next loop receives the
-// recovery notice the cause needs — a filesystem reload for a disk
-// change, a smaller context for an exceeded window — without a request
-// that condenses the interrupted output. See
-// TheoryOfFirstAttemptAbandonment, TheoryOfDiskChangeHandoff and
-// TheoryOfContextExceededHandoff.
 func (ls *loopState) endWithHandoff(err error, phaseState generators.State, attemptBase int) *Handoff {
 	// The terminated attempt's produced content joins the tree before
 	// the handoff request is sent, so the record keeps the attempt's
@@ -1415,7 +1438,9 @@ func (ls *loopState) endWithHandoff(err error, phaseState generators.State, atte
 	var handoff *Handoff
 	if ls.opts.Handoff != nil {
 		incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
-		if incompleteText != "" {
+		// Only output above the handoff threshold warrants a handoff
+		// request. See TheoryOfHandoff.
+		if shouldHandoff(incompleteText) {
 			ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
 			if h, herr := ls.opts.Handoff(handoffInput(incompleteText, ls.sessionTree, ls.sessionParent())); herr == nil && h != nil {
 				handoff = h
@@ -1596,13 +1621,14 @@ type RunOptions struct {
 	// summarize_incomplete.go.
 	RetryOnMissingCompletion bool
 	// RetryOnError enables retry when any error occurs after the model
-	// has output content during an attempt. The loop summarizes the
-	// incomplete output (using Handoff if available),
-	// appends both the error context and the summary as user content,
-	// resets per-attempt state via OnAttemptStart (which resets the
-	// MemoryStore), and retries from the updated state. Errors that
-	// occur before any content is output do not trigger retry. See
-	// TheoryOfLoops.
+	// has output content during an attempt. Output above the handoff
+	// threshold is summarized (using Handoff if available) and the error
+	// context and the summary are appended as user content; output at or
+	// below the threshold retries verbatim from the pre-generation state
+	// with nothing appended. Either way the retry resets per-attempt
+	// state via OnAttemptStart (which resets the MemoryStore). Errors
+	// that occur before any content is output do not trigger retry. See
+	// TheoryOfLoops and TheoryOfHandoff.
 	RetryOnError bool
 	// MaxRetries limits retries per generation when
 	// RetryOnMissingCompletion or RetryOnError is true. Defaults to 3
