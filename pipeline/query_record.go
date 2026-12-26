@@ -27,14 +27,15 @@ const (
 )
 
 // NewQueryRecordComponent returns the query-record block component: the model
-// queries the recorded interaction sessions through header parameters, the
-// scope's records.QueryRecord answers the query, and the result is fed back as
-// user content for the next generation. The component is read-only context
-// fetching, so it declares a per-block Compute and the generation loop
-// prefetches the query at parse time; its Process consumes the prefetched
-// outcomes in block order. A parameter fault or a query fault is fed back as a
-// text part, so the model can correct the block in the next round. See
-// records.TheoryOfRecordQuery and components.TheoryOfReadOnlyPrefetch.
+// queries the recorded interaction sessions with one xpath expression in the
+// block body, the scope's records.QueryRecord answers it, and the result is
+// fed back as user content for the next generation. The component is
+// read-only context fetching, so it declares a per-block Compute and the
+// generation loop prefetches the query at parse time; its Process consumes
+// the prefetched outcomes in block order. A malformed block or a query fault
+// is fed back as a text part, so the model can correct the block in the next
+// round. See records.TheoryOfRecordQuery and
+// components.TheoryOfReadOnlyPrefetch.
 func NewQueryRecordComponent(queryRecord records.QueryRecord) components.Component {
 	computeOne := func(
 		ctx context.Context,
@@ -59,18 +60,18 @@ func NewQueryRecordComponent(queryRecord records.QueryRecord) components.Compone
 }
 
 // computeRecordQueryBlock computes the user-content parts of one query-record
-// block without side effects: the header parameters become a
-// records.RecordQuery, the scope's query answers it, and the result is rendered
-// for the model. A parameter or query fault yields a text part rather than an
-// error, so the model corrects the block in the next round. The per-block shape
-// is what makes the query prefetchable at parse time. See
+// block without side effects: the block body becomes a records.RecordQuery,
+// the scope's query evaluates it over the records document, and the result is
+// rendered for the model. A parameter or query fault yields a text part rather
+// than an error, so the model corrects the block in the next round. The
+// per-block shape is what makes the query prefetchable at parse time. See
 // records.TheoryOfRecordQuery and components.TheoryOfReadOnlyPrefetch.
 func computeRecordQueryBlock(
 	ctx context.Context,
 	block blocks.Block,
 	queryRecord records.QueryRecord,
 ) ([]generators.Part, error) {
-	query, err := records.ParseRecordQuery(block.Attributes)
+	query, err := records.ParseRecordQuery(block.Attributes, block.Body)
 	if err != nil {
 		return []generators.Part{generators.Text(fmt.Sprintf(
 			"[query-record: %v]\n\n", err))}, nil
@@ -84,45 +85,69 @@ func computeRecordQueryBlock(
 }
 
 // renderRecordQueryResult renders one query result for the model: a header
-// with the session and node counts, one session header per matched session,
-// and one line per node — name, structured type, author, and insert time —
-// with the node's content indented below when the query asked for it.
-// Rendering is bounded in both directions, so one broad query cannot flood the
-// context. See records.TheoryOfRecordQuery.
+// with the match count, one session header per session the matches belong
+// to, and one line per match — the document line for the document node, the
+// matched node's identity for a node element, the record line for a record
+// element, the text or attribute value otherwise — with the node content
+// indented below. Rendering is bounded in both directions, so one broad
+// query cannot flood the context. See records.TheoryOfRecordQuery.
 func renderRecordQueryResult(result *records.RecordQueryResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[record query result: %d session(s), %d node(s)]\n",
-		len(result.Sessions), len(result.Nodes))
-	if result.Truncated {
-		b.WriteString("the limit stopped the query; raise the limit or narrow the query\n")
-	}
-	nodes := result.Nodes
-	if len(nodes) > maxRecordQueryRenderedNodes {
-		fmt.Fprintf(&b, "rendering the first %d nodes of %d; narrow the query\n",
-			maxRecordQueryRenderedNodes, len(nodes))
-		nodes = nodes[:maxRecordQueryRenderedNodes]
-	}
-	if len(nodes) == 0 {
-		b.WriteString("no recorded node matched the query; check the parameters and the record id\n\n")
+	fmt.Fprintf(&b, "[record query result: %d match(es)]\n", len(result.Matches))
+	if result.IsValue {
+		fmt.Fprintf(&b, "%s\n\n", result.Value)
 		return b.String()
 	}
-	header := make(map[int64]bool, len(result.Sessions))
-	for _, n := range nodes {
-		if !header[n.SessionID] {
-			header[n.SessionID] = true
-			fmt.Fprintf(&b, "session %d: command=%s start=%s\n",
-				n.SessionID, n.Command, n.StartTime)
+	matches := result.Matches
+	if len(matches) > maxRecordQueryRenderedNodes {
+		fmt.Fprintf(&b, "rendering the first %d matches of %d; narrow the xpath\n",
+			maxRecordQueryRenderedNodes, len(matches))
+		matches = matches[:maxRecordQueryRenderedNodes]
+	}
+	if len(matches) == 0 {
+		b.WriteString("no recorded node matched the xpath; check the expression against the document shape\n\n")
+		return b.String()
+	}
+	header := make(map[int64]bool, len(matches))
+	for _, m := range matches {
+		if m.SessionID != 0 && !header[m.SessionID] {
+			header[m.SessionID] = true
+			fmt.Fprintf(&b, "session %d: command=%s start=%s status=%s\n",
+				m.SessionID, m.Command, m.StartTime, m.Status)
 		}
-		fmt.Fprintf(&b, "- %s %s %s %s\n", n.Name, n.Type, n.Author, n.Time.Format(time.RFC3339))
-		if n.Content == "" {
-			continue
-		}
-		for _, line := range recordQueryContentLines(n.Content) {
-			fmt.Fprintf(&b, "    %s\n", line)
+		switch m.Kind {
+		case "document":
+			b.WriteString("- document node\n")
+		case "record":
+			fmt.Fprintf(&b, "- record %d command=%s start=%s status=%s\n",
+				m.SessionID, m.Command, m.StartTime, m.Status)
+		case "node":
+			fmt.Fprintf(&b, "- %s %s %s %s\n", m.Name, m.Type, m.Author, m.Time.Format(time.RFC3339))
+			writeRecordQueryContent(&b, m.Content)
+		case "text", "attribute":
+			label := "text"
+			if m.Kind == "attribute" {
+				label = "@" + m.Name
+			}
+			fmt.Fprintf(&b, "- %s\n", label)
+			writeRecordQueryContent(&b, m.Content)
+		default:
+			fmt.Fprintf(&b, "- <%s>\n", m.Name)
 		}
 	}
 	b.WriteString("\n")
 	return b.String()
+}
+
+// writeRecordQueryContent writes one match's content indented below its
+// line, cut at the print bound. See records.TheoryOfRecordQuery.
+func writeRecordQueryContent(b *strings.Builder, content string) {
+	if content == "" {
+		return
+	}
+	for _, line := range recordQueryContentLines(content) {
+		fmt.Fprintf(b, "    %s\n", line)
+	}
 }
 
 // truncateRecordQueryContent cuts one node's printed content at

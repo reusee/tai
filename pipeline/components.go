@@ -89,12 +89,13 @@ explicit unavailability error part rather than being silently ignored,
 touching the disabled-blocks philosophy (see
 components.TheoryOfDisabledBlocks).
 
-The query-record component answers the model's queries over the recorded
-interaction sessions — record id, keyword, node types, authors, names, and
-a limit — and feeds the result back as user content for the next
-generation. It is read-only context fetching like go-src and ingest, so it
-also declares a per-block Compute; the parameters and the result rendering
-are records.TheoryOfRecordQuery's.
+The query-record component answers the model's XPath queries over the
+recorded interaction sessions — one expression per block, evaluated over
+the conceptual records document — and feeds the result back as user
+content for the next generation. It is read-only context fetching like
+go-src and ingest, so it also declares a per-block Compute; the document
+shape, the XPath subset, and the result rendering are
+records.TheoryOfRecordQuery's.
 
 Parse-time prefetch: the go-src, ingest, and query-record components declare
 side-effect-free per-block Compute functions, so the generation loop starts
@@ -419,14 +420,13 @@ func (Module) CodesComponents(
 	// blocks.TheoryOfIngestBlocks, and TheoryOfCodesComponents.
 	comps = append(comps, NewIngestComponent(lspHandler))
 
-	// Query-record component: answers the model's queries over the
-	// recorded interaction sessions — record id, keyword, node types,
-	// authors, names, and a limit — and feeds the result back as user
-	// content for the next generation. Read-only context fetching like
-	// go-src and ingest, so the generation loop prefetches the query at
-	// parse time. The parameters and the result rendering are
-	// records.TheoryOfRecordQuery's. See TheoryOfCodesComponents and
-	// components.TheoryOfReadOnlyPrefetch.
+	// Query-record component: answers the model's XPath queries over the
+	// records document — one expression per block — and feeds the result
+	// back as user content for the next generation. Read-only context
+	// fetching like go-src and ingest, so the generation loop prefetches
+	// the query at parse time. The document shape, the XPath subset, and
+	// the result rendering are records.TheoryOfRecordQuery's. See
+	// TheoryOfCodesComponents and components.TheoryOfReadOnlyPrefetch.
 	comps = append(comps, NewQueryRecordComponent(queryRecord))
 
 	// Named response nodes: the model names the node via parent/name

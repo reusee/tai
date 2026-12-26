@@ -62,12 +62,12 @@ func TestRecordQueryToleratesAnInconsistentStream(t *testing.T) {
 	sink(tree.Op{Kind: tree.OpWrite, Parent: "root", Name: "model-1", Type: tree.TypeModel, Author: tree.AuthorModel, Content: "also find me"})
 	rec.EndSession(nil)
 
-	result, err := queryRecord(rec, RecordQuery{Keyword: "find me", Content: true})
+	result, err := queryRecord(rec, RecordQuery{XPath: `//node[contains(text(), 'find me')]`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Nodes) != 2 {
-		t.Fatalf("expected the query to reach both matching nodes, got %d", len(result.Nodes))
+	if len(result.Matches) != 2 {
+		t.Fatalf("expected the query to reach both matching nodes, got %d", len(result.Matches))
 	}
 	matches, err := searchRecordNodes(rec, "find me")
 	if err != nil {

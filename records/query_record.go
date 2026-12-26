@@ -10,65 +10,65 @@ import (
 	"github.com/reusee/tai/tree"
 )
 
-// TheoryOfRecordQuery documents the query model over the recorded sessions:
-// its filters, its replay rule, and its result shape. See
-// TheoryOfGlobalRecordSearch for the keyword scope the query shares.
+// TheoryOfRecordQuery documents the xpath query model over the recorded
+// sessions. See TheoryOfRecordDocuments for the document and
+// TheoryOfRecordXPath for the evaluator.
 const TheoryOfRecordQuery = `
 Record query theory:
-- A query selects nodes from the recorded sessions; it is not a second
-  search mechanism. The session id selects one record, the keyword selects
-  the nodes whose content or metadata carries it, and the type, author, and
-  name lists select nodes by structured identity. Every filter is
-  conjunctive, and an omitted filter matches everything.
-- The database narrows the candidate sessions with the shared keyword
-  predicate over the operation stream, and tree.ReplayTolerant rebuilds
-  each candidate's applied history before the node filter decides: a node
-  written and later deleted does not match, and a rewritten node matches
-  its final content. A stream the tree cannot fully apply still
-  contributes the matches of the operations that applied (see
-  tree.TheoryOfReplayTolerance). The scope and the ordering — every
-  recorded session, most recent first — are TheoryOfGlobalRecordSearch's.
-- A type filter matches four ways: the full structured type
-  (event::run-error), its name segment (run-error), its prefix (event,
-  block, message), and the single-colon spelling (event:run-error). One
-  filter therefore selects one kind, a family of kinds, or a named kind,
-  whatever form the caller wrote. Author and name filters are exact,
-  case-insensitive comparisons.
-- The result carries the session metadata once per matched session and one
-  record per node: name, structured type, author, parent, insert time, and
-  the content when the query asks for it. Content is opt-in because one
-  node can hold a whole file; the caller bounds the node count with the
-  limit, and the model-facing renderer bounds what it prints.
-- QueryRecord is a dscope-bound function type: the recorder is captured at
-  provider resolution, so callers pass only the query (see
-  pipeline.TheoryOfDscopeBoundFunctions).
-- The query-record block kind delivers the same data inside a generation.
-  QueryRecordBlockPrompt lists the parameters ParseRecordQuery accepts; the
-  prompt and the parser are maintained together.
+- A query is one XPath expression over the records document: the
+  conceptual XML document whose <records> root holds one <record> element
+  per recorded session and whose <node> elements nest each session's tree
+  (see TheoryOfRecordDocuments). XPath replaces the structured filters:
+  session selection, keyword matching, and type, author, and name
+  selection are predicates of the expression.
+- The query is answered from the record_documents store alone; it never
+  replays an operation stream. Records converted from the operation stream
+  when the database opened and records materialized when a session closed
+  share one document, so the query cannot tell the two apart.
+- A node-set result carries one match per selected node in document order —
+  most recent session first — with the session metadata of the record that
+  holds it; a scalar result (string, number, boolean) carries its value
+  instead.
+- The query-record block delivers the same query inside a generation: the
+  block body is the expression, the header carries no query parameter.
+  QueryRecordBlockPrompt lists the document shape and the XPath subset the
+  parser accepts; the prompt and the parser are maintained together.
 `
 
-// QueryRecordBlockPrompt teaches the query-record block kind: its header
-// parameters, the next-round arrival of the results, and the summary-first
-// stop discipline every stop-and-wait kind follows. The parameters are the
-// keys ParseRecordQuery accepts. See TheoryOfRecordQuery and
+// QueryRecordBlockPrompt teaches the query-record block kind: the block
+// body is one xpath expression over the records document, the results
+// arrive in the next round, and the summary-first stop discipline every
+// stop-and-wait kind follows. See TheoryOfRecordQuery and
 // blocks.TheoryOfSummaryBlocks.
 const QueryRecordBlockPrompt = `
 Query-Record Block Kind:
 
-Use the "query-record" kind to inspect the recorded interaction sessions. The opening header carries the query parameters as key=value pairs joined by &; the block body is empty. The parameters combine conjunctively, and an omitted parameter matches everything.
+Use the "query-record" kind to query the recorded interaction sessions. The block body is one XPath expression; the opening header carries no query parameter. The expression is evaluated over the records document: the root element <records> holds one <record> element per recorded session, most recent first, and every node of a session is a nested <node> element.
 
-**Parameters:**
-- session (alias record): one recorded session selected by its record id. Omitted, the query spans every recorded session, most recent first.
-- keyword: keep the nodes whose content or metadata — name, type, author — contains the keyword, case-insensitively. Percent-encode every value character outside A-Z a-z 0-9 - . _ ~ (a space is %20).
-- types: keep the nodes of the listed node types, comma-separated. An entry is a full structured type (event::run-error), a type name segment (run-error), a type prefix (event, block, message), or the single-colon spelling (event:run-error).
-- authors: keep the nodes written by the listed authors, comma-separated: user, model, program.
-- names: keep the nodes with the listed names, comma-separated. A name matches exactly.
-- limit: cap the number of returned nodes. Omitted, every match is returned.
-- content: include each returned node's content when its value is true or empty.
+**The records document:**
+- <records> is the root. Its children are the <record> elements, most recent session first.
+- A <record> carries the session's metadata as attributes: id, command, command_line, start, end, status, error; an empty attribute is omitted. Its children are the session tree's top-level nodes.
+- A <node> is one session-tree node, nested under its parent node. It carries name, type, author, and time attributes; its text is the node's content, and the node's child nodes are nested inside it.
+
+**XPath subset:**
+- Location paths: step/step, /records/record, //node (descendant-or-self), ., .., @attr, @*.
+- Axes: child:: (default), attribute:: (@), descendant::, descendant-or-self:: (//), self::, parent:: (..), ancestor::, ancestor-or-self::, following-sibling::, preceding-sibling::.
+- Node tests: a name, *, text(), node().
+- Predicates: [expr], several per step.
+- Operators: = != < <= > >=, and, or, | (union).
+- Functions: last(), position(), count(nodes), contains(s, sub), starts-with(s, prefix), ends-with(s, suffix), string-length(s?), normalize-space(s?), string(x?), number(x?), boolean(x), not(x), true(), false(), name(nodes?), local-name(nodes?), concat(a, b, ...), lower-case(s), upper-case(s).
+- A predicate keeps a node when its value is true, or when its value is a number equal to the node's position: [1] keeps the first node of the axis result.
+
+**Examples:**
+- //record[@status='error'] - the sessions that failed.
+- //record[1]//node[@type='block::summary'] - the summary nodes of the most recent session.
+- //node[contains(lower-case(.), 'widget')] - every node whose text mentions widget.
+- //node[@author='user' and @type='message::user']/text() - the text of the user input nodes.
+- count(//record) - the number of recorded sessions.
 
 **Rules:**
-- The query reads the recorded sessions. Use it to learn what earlier sessions did — the errors they hit, the summaries they wrote, the changes they applied — and to read one session's details by its record id.
-- Keep the result small: name the session, the node types, and a limit whenever you can.
+- The query reads the records document. Use it to learn what earlier sessions did — the errors they hit, the summaries they wrote, the changes they applied — and to read one session's details by its record id.
+- The block body is the xpath expression. An empty body or an invalid expression is fed back as an error in the next round.
 - Query results are NOT available in the current response: they arrive as user content at the start of the NEXT round.
 - Do NOT emit change blocks whose content depends on the query result: the results have not arrived yet.
 - After the last query-record block's closing line, emit the summary block IMMEDIATELY, then end the response and wait for the results.
@@ -76,305 +76,166 @@ Use the "query-record" kind to inspect the recorded interaction sessions. The op
 - The query-record block is NOT a completion signal. MUST still emit a summary block in the same round, after the query-record block. Every round must end with a summary block.
 `
 
-// QueryRecord answers one query over the recorded sessions, most recent
-// session first. The recorder is bound from the dscope scope, so callers pass
-// only the query. See TheoryOfRecordQuery.
+// QueryRecord answers one xpath query over the recorded sessions, most
+// recent session first. The recorder is bound from the dscope scope, so
+// callers pass only the query. See TheoryOfRecordQuery.
 type QueryRecord func(query RecordQuery) (*RecordQueryResult, error)
 
-// RecordQuery selects recorded nodes. Every field is optional: an omitted
-// filter matches every node. See TheoryOfRecordQuery.
+// RecordQuery selects nodes of the records document with one XPath
+// expression. See TheoryOfRecordQuery.
 type RecordQuery struct {
-	// SessionID selects one recorded session by its record id; zero
-	// selects every recorded session.
-	SessionID int64
-	// Keyword selects the nodes whose content or metadata — name, type,
-	// author — contains it, case-insensitively.
-	Keyword string
-	// Types selects the nodes whose structured type matches one of the
-	// entries as a full type, a type name segment, a type prefix, or the
-	// single-colon spelling of prefix and name.
-	Types []string
-	// Authors selects the nodes written by one of the authors.
-	Authors []string
-	// Names selects the nodes whose name equals one of the entries.
-	Names []string
-	// Limit caps the returned node count; zero returns every match.
-	Limit int
-	// Content includes each returned node's content.
-	Content bool
+	// XPath is the expression evaluated over the records document.
+	XPath string
 }
 
-// RecordQueryNode is one node a query returned: its session, its structured
-// identity, its insert time, and its content when the query asked for it.
-// See TheoryOfRecordQuery.
-type RecordQueryNode struct {
+// RecordQueryMatch is one document node the query selected: the record
+// that holds it, the node's document role, and the values the role
+// carries. See TheoryOfRecordQuery.
+type RecordQueryMatch struct {
 	SessionID int64
 	Command   string
 	StartTime string
-	Name      string
-	Type      tree.Type
-	Author    tree.Author
-	Parent    string
-	Time      time.Time
-	Content   string
+	Status    string
+	// Kind is the match's document role: "document" for the document node,
+	// "record" for a record element, "node" for a session-tree node
+	// element, "text" for a text node, "attribute" for an attribute node,
+	// and "element" for any other element.
+	Kind    string
+	Name    string
+	Type    tree.Type
+	Author  tree.Author
+	Time    time.Time
+	Content string
 }
 
-// RecordQueryResult is one query's outcome: the matched sessions, the matched
-// nodes in session order and tree order, and whether the limit stopped the
-// query. See TheoryOfRecordQuery.
+// RecordQueryResult is one query's outcome: the matched nodes in document
+// order, or the value of a scalar expression. See TheoryOfRecordQuery.
 type RecordQueryResult struct {
-	Query     RecordQuery
-	Sessions  []SessionInfo
-	Nodes     []RecordQueryNode
-	Truncated bool
+	Query   RecordQuery
+	Matches []RecordQueryMatch
+	// IsValue reports that the expression yielded a string, number, or
+	// boolean rather than a node-set; Value carries it.
+	IsValue bool
+	Value   string
 }
 
-// ParseRecordQuery interprets a query-record block's header parameters. The
-// accepted keys are session (alias record), keyword, types, authors, names,
-// limit, and content; the session-tree parameter parent is ignored because
-// the pipeline owns it. Parameter names are matched case-insensitively, and
-// keys are processed in sorted order, so a batch of invalid parameters reports
-// the same first error every time. An unknown key is an error naming the
-// accepted keys, so a model that guessed a parameter name can correct it.
+// ParseRecordQuery interprets one query-record block: the block body is
+// the xpath expression, and the header carries no query parameter — the
+// session-tree parameter parent is ignored because the pipeline owns it.
+// An empty body or an unknown parameter is an error that states the
+// block's shape, so a model can correct the block in the next round.
 // See TheoryOfRecordQuery.
-func ParseRecordQuery(attrs map[string]string) (RecordQuery, error) {
-	var query RecordQuery
+func ParseRecordQuery(attrs map[string]string, body string) (RecordQuery, error) {
 	keys := make([]string, 0, len(attrs))
 	for key := range attrs {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		value := attrs[key]
-		switch strings.ToLower(key) {
-		case "parent":
-			// The session tree owns this parameter; the query does not.
-		case "session", "record":
-			id, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-			if err != nil || id <= 0 {
-				return RecordQuery{}, fmt.Errorf("session %q is not a positive record id", value)
-			}
-			query.SessionID = id
-		case "keyword":
-			query.Keyword = strings.TrimSpace(value)
-		case "types":
-			query.Types = splitRecordQueryList(value)
-		case "authors":
-			query.Authors = splitRecordQueryList(value)
-		case "names":
-			query.Names = splitRecordQueryList(value)
-		case "limit":
-			limit, err := strconv.Atoi(strings.TrimSpace(value))
-			if err != nil || limit < 0 {
-				return RecordQuery{}, fmt.Errorf("limit %q is not a non-negative integer", value)
-			}
-			query.Limit = limit
-		case "content":
-			if strings.TrimSpace(value) == "" {
-				query.Content = true
-				continue
-			}
-			content, err := strconv.ParseBool(strings.TrimSpace(value))
-			if err != nil {
-				return RecordQuery{}, fmt.Errorf("content %q is not a boolean", value)
-			}
-			query.Content = content
-		default:
-			return RecordQuery{}, fmt.Errorf(
-				"unknown parameter %q; accepted parameters are session, keyword, types, authors, names, limit, and content",
-				key,
-			)
+		if strings.ToLower(key) == "parent" {
+			continue
 		}
+		return RecordQuery{}, fmt.Errorf(
+			"unknown parameter %q; the query-record block takes one xpath expression as its body and no query parameter",
+			key,
+		)
 	}
-	return query, nil
-}
-
-// splitRecordQueryList splits a comma-separated filter list, trimming each
-// entry and dropping the empty ones, so a list written with spaces parses.
-// See TheoryOfRecordQuery.
-func splitRecordQueryList(value string) []string {
-	parts := strings.Split(value, ",")
-	var out []string
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part != "" {
-			out = append(out, part)
-		}
+	xpath := strings.TrimSpace(body)
+	if xpath == "" {
+		return RecordQuery{}, fmt.Errorf("the query-record block body must hold one xpath expression")
 	}
-	return out
+	return RecordQuery{XPath: xpath}, nil
 }
 
 // queryRecord is the package-level implementation behind the QueryRecord
-// dscope function type, so a test calls it directly. See TheoryOfRecordQuery.
+// dscope function type, so a test calls it directly. See
+// TheoryOfRecordQuery.
 func queryRecord(recorder *Recorder, query RecordQuery) (*RecordQueryResult, error) {
 	if recorder == nil || recorder.db == nil {
 		return nil, fmt.Errorf("session database not available")
 	}
-	result := &RecordQueryResult{Query: query}
-
-	infos, err := sessionInfos(recorder, 0)
+	expr, err := parseXPath(query.XPath)
+	if err != nil {
+		return nil, fmt.Errorf("invalid xpath: %v", err)
+	}
+	doc, err := loadRecordsDocument(recorder)
 	if err != nil {
 		return nil, err
 	}
-	if query.SessionID > 0 {
-		found := false
-		for _, info := range infos {
-			if info.ID == query.SessionID {
-				infos = []SessionInfo{info}
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, fmt.Errorf("session %d not found", query.SessionID)
-		}
+	value, err := evalXPath(expr, &xpEvalContext{node: doc, position: 1, size: 1, doc: doc})
+	if err != nil {
+		return nil, fmt.Errorf("invalid xpath: %v", err)
 	}
-	if query.Keyword != "" {
-		ids, err := keywordCandidateSessionIDs(recorder, query.Keyword)
-		if err != nil {
-			return nil, err
-		}
-		keep := make(map[int64]bool, len(ids))
-		for _, id := range ids {
-			keep[id] = true
-		}
-		narrowed := infos[:0]
-		for _, info := range infos {
-			if keep[info.ID] {
-				narrowed = append(narrowed, info)
-			}
-		}
-		infos = narrowed
+	result := &RecordQueryResult{Query: query}
+	if value.kind != xpKindNodeSet {
+		result.IsValue = true
+		result.Value = value.toString()
+		return result, nil
 	}
-
-	folded := strings.ToLower(query.Keyword)
-loop:
-	for _, info := range infos {
-		ops, err := loadOps(recorder, info.ID)
-		if err != nil {
-			continue
-		}
-		// A stream whose operations the tree cannot all apply still
-		// contributes the matches of the operations that applied: the
-		// reconstruction is tolerant, so one unusable operation cannot
-		// hide the rest of the record from the query. The skipped
-		// operations are the loader's diagnosis, not the query's. See
-		// tree.TheoryOfReplayTolerance.
-		tr, _ := tree.ReplayTolerant(ops)
-		sessionRecorded := false
-		for _, n := range tr.Filter(func(n *tree.Node) bool { return n.Type != tree.TypeRoot }) {
-			if !recordQueryMatches(query, n, folded) {
-				continue
-			}
-			if query.Limit > 0 && len(result.Nodes) == query.Limit {
-				result.Truncated = true
-				break loop
-			}
-			if !sessionRecorded {
-				result.Sessions = append(result.Sessions, info)
-				sessionRecorded = true
-			}
-			node := RecordQueryNode{
-				SessionID: info.ID,
-				Command:   info.Command,
-				StartTime: info.StartTime,
-				Name:      n.Name,
-				Type:      n.Type,
-				Author:    n.Author,
-				Parent:    n.Parent,
-				Time:      n.InsertTime,
-			}
-			if query.Content {
-				node.Content = n.Content
-			}
-			result.Nodes = append(result.Nodes, node)
-		}
+	for _, n := range value.nodes {
+		result.Matches = append(result.Matches, recordQueryMatchOf(n))
 	}
 	return result, nil
 }
 
-// keywordCandidateSessionIDs returns the ids of the sessions whose operation
-// stream carries the keyword: the SQL narrowing every keyword query shares, so
-// the replay runs only on the sessions that can hold a match.
-// See TheoryOfRecordQuery.
-func keywordCandidateSessionIDs(recorder *Recorder, keyword string) ([]int64, error) {
-	pattern := "%" + escapeLikePattern(strings.ToLower(keyword)) + "%"
-	rows, err := recorder.db.Query(`
-SELECT DISTINCT o.session_id
-FROM tree_ops o
-WHERE `+keywordFilterSQL+`
-ORDER BY o.session_id DESC`, pattern, pattern, pattern, pattern)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// recordQueryMatches reports whether one replayed node satisfies every filter
-// of the query. folded is the lowercased keyword, folded once per query.
-// See TheoryOfRecordQuery.
-func recordQueryMatches(query RecordQuery, n *tree.Node, folded string) bool {
-	if len(query.Types) > 0 && !matchRecordQueryType(n.Type, query.Types) {
-		return false
-	}
-	if len(query.Authors) > 0 && !matchRecordQueryValue(string(n.Author), query.Authors) {
-		return false
-	}
-	if len(query.Names) > 0 && !matchRecordQueryValue(n.Name, query.Names) {
-		return false
-	}
-	if folded != "" {
-		if _, _, ok := recordNodeMatch(n, folded); !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// matchRecordQueryType reports whether one structured type matches one of the
-// filter entries: the full type, its name segment, its prefix, or the
-// single-colon spelling of prefix and name. The comparison is
-// case-insensitive. See TheoryOfRecordQuery.
-func matchRecordQueryType(typ tree.Type, want []string) bool {
-	full := strings.ToLower(string(typ))
-	name := strings.ToLower(typ.Name())
-	prefix := strings.ToLower(typ.Prefix())
-	single := prefix + ":" + name
-	for _, entry := range want {
-		entry = strings.ToLower(strings.TrimSpace(entry))
-		if entry == "" {
+// recordQueryMatchOf maps one selected document node to the query's match
+// view of it: the record metadata of the record that holds it and the
+// values its document role carries. A node element's content is its own
+// text, not the text of the nodes nested inside it, so a match reads like
+// the node the session wrote. See TheoryOfRecordQuery.
+func recordQueryMatchOf(n *xmlNode) RecordQueryMatch {
+	var match RecordQueryMatch
+	for p := n; p != nil; p = p.parent {
+		if p.kind != xmlElement || p.name != "record" {
 			continue
 		}
-		if entry == full || entry == name || entry == prefix || entry == single {
-			return true
+		match.SessionID, _ = strconv.ParseInt(p.attr("id"), 10, 64)
+		match.Command = p.attr("command")
+		match.StartTime = p.attr("start")
+		match.Status = p.attr("status")
+		break
+	}
+	switch n.kind {
+	case xmlDocument:
+		match.Kind = "document"
+	case xmlText:
+		match.Kind = "text"
+		match.Content = n.text
+	case xmlAttribute:
+		match.Kind = "attribute"
+		match.Name = n.name
+		match.Content = n.text
+	case xmlElement:
+		match.Name = n.name
+		switch n.name {
+		case "record":
+			match.Kind = "record"
+		case "node":
+			match.Kind = "node"
+			match.Name = n.attr("name")
+			match.Type = tree.Type(n.attr("type"))
+			match.Author = tree.Author(n.attr("author"))
+			if t := n.attr("time"); t != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, t); err == nil {
+					match.Time = parsed
+				}
+			}
+			var b strings.Builder
+			for _, c := range n.children {
+				if c.kind == xmlText {
+					b.WriteString(c.text)
+				}
+			}
+			match.Content = b.String()
+		default:
+			match.Kind = "element"
 		}
 	}
-	return false
+	return match
 }
 
-// matchRecordQueryValue reports whether one node field equals one of the
-// filter entries, case-insensitively. See TheoryOfRecordQuery.
-func matchRecordQueryValue(value string, want []string) bool {
-	value = strings.ToLower(value)
-	for _, entry := range want {
-		if value == strings.ToLower(strings.TrimSpace(entry)) {
-			return true
-		}
-	}
-	return false
-}
-
-// QueryRecord provider: the query answers from the session database the
-// Recorder opened. See TheoryOfRecordQuery.
+// QueryRecord provider: the query answers from the record documents the
+// recorder's database holds. See TheoryOfRecordQuery.
 func (Module) QueryRecord(recorder *Recorder) QueryRecord {
 	return func(query RecordQuery) (*RecordQueryResult, error) {
 		return queryRecord(recorder, query)

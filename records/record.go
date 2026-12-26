@@ -59,10 +59,12 @@ versions a continued run receives through its continuation.
 
 Storage layout: a single sqlite file (tai-tree.db) in the user config
 directory, using WAL journal mode and a busy timeout so multiple tai
-processes can append concurrently. Two tables: sessions (one row per
-recording lifetime) and tree_ops (the ordered operation stream: kind,
-parent, name, type, author, content, time). The default database path is
-overridable via the DBPath provider (tests use a temporary directory).
+processes can append concurrently. Three tables: sessions (one row per
+recording lifetime), tree_ops (the ordered operation stream: kind,
+parent, name, type, author, content, time), and record_documents (one XML
+document per recorded session, the query surface; see
+TheoryOfRecordDocuments). The default database path is overridable via
+the DBPath provider (tests use a temporary directory).
 
 Recording is enabled by the -record flag (or the "record" config path)
 and disabled by -no-record. When disabled, the recorder still opens the
@@ -215,6 +217,11 @@ CREATE TABLE IF NOT EXISTS tree_ops (
 );
 CREATE INDEX IF NOT EXISTS idx_tree_ops_session ON tree_ops(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tree_ops_user ON tree_ops(type, author, session_id, seq);
+CREATE TABLE IF NOT EXISTS record_documents (
+    record_id INTEGER PRIMARY KEY,
+    op_count INTEGER NOT NULL,
+    document TEXT NOT NULL
+);
 `
 
 // Recorder provider: opens the session tree database and returns a
@@ -222,7 +229,10 @@ CREATE INDEX IF NOT EXISTS idx_tree_ops_user ON tree_ops(type, author, session_i
 // opened (unknown path, unwritable directory, unavailable driver), so
 // callers can treat a nil recorder as "recording unavailable". The
 // database is opened even when recording is disabled so the record
-// subcommand can query sessions. See TheoryOfInteractionRecording.
+// subcommand can query sessions. Opening converts every recorded session
+// whose document is missing or older than its operation stream, so the
+// document store is complete before any query reads it (see
+// TheoryOfRecordDocuments). See TheoryOfInteractionRecording.
 func (Module) Recorder(
 	dbPath DBPath,
 	flagEnabled Enabled,
@@ -244,11 +254,13 @@ func (Module) Recorder(
 		db.Close()
 		return nil
 	}
-	return &Recorder{
+	recorder := &Recorder{
 		db:          db,
 		enabled:     bool(flagEnabled),
 		commandLine: strings.Join(os.Args, " "),
 	}
+	ensureRecordDocuments(recorder)
+	return recorder
 }
 
 // Enabled reports whether the recorder writes operations. A nil recorder
@@ -301,6 +313,9 @@ func (r *Recorder) EndSession(err error) {
 			`UPDATE sessions SET end_time = ?, status = ?, error = ? WHERE id = ?`,
 			time.Now().Format(time.RFC3339Nano), status, errMsg, r.sessionID,
 		)
+		// Materialize the record's document so the query reads it without
+		// replaying the operation stream. See TheoryOfRecordDocuments.
+		_ = writeRecordDocument(r, r.sessionID)
 	}
 	r.pending = false
 	r.started = false
@@ -392,6 +407,7 @@ func (r *Recorder) stopOnFailure(err error) {
 			`UPDATE sessions SET end_time = ?, status = ?, error = ? WHERE id = ?`,
 			time.Now().Format(time.RFC3339Nano), "error", err.Error(), r.sessionID,
 		)
+		_ = writeRecordDocument(r, r.sessionID)
 	}
 	r.sessionID = 0
 }

@@ -184,16 +184,19 @@ func SearchRecordTree(sessionID int64, tr *tree.Tree, keyword string) []RecordSe
 // keywordFilterSQL is the SQL predicate that decides whether one recorded
 // operation can carry the keyword: the operation's name, type, author, or
 // content matches, or one of those fields contains non-ASCII text. The caller
-// passes the LIKE pattern four times, in name, type, author, and content order.
-// SQLite's LOWER folds ASCII only, while replay applies Go's Unicode case
-// folding. Keeping every non-ASCII operation as a candidate prevents that
-// difference from hiding a match; the replayed node filter remains decisive.
-// Both keyword search and structured record query use this same predicate.
-// See TheoryOfGlobalRecordSearch and TheoryOfRecordQuery.
-const keywordFilterSQL = `(LOWER(o.name) LIKE ? ESCAPE '\'
-        OR LOWER(o.type) LIKE ? ESCAPE '\'
-        OR LOWER(o.author) LIKE ? ESCAPE '\'
-        OR LOWER(o.content) LIKE ? ESCAPE '\'
+// passes the LIKE pattern four times, in name, type, author, and content
+// order. The ESCAPE clause declares the backslash by code point — CHAR(92) —
+// the character escapeLikePattern prefixes, so the SQL text carries no
+// backslash inside a quoted literal. SQLite's LOWER folds ASCII only, while
+// replay applies Go's Unicode case folding. Keeping every non-ASCII operation
+// as a candidate prevents that difference from hiding a match; the replayed
+// node filter remains decisive. The xpath record query reads the record
+// documents and does not use this predicate (TheoryOfRecordDocuments).
+// See TheoryOfGlobalRecordSearch.
+const keywordFilterSQL = `(LOWER(o.name) LIKE ? ESCAPE CHAR(92)
+        OR LOWER(o.type) LIKE ? ESCAPE CHAR(92)
+        OR LOWER(o.author) LIKE ? ESCAPE CHAR(92)
+        OR LOWER(o.content) LIKE ? ESCAPE CHAR(92)
         OR LENGTH(o.name) <> LENGTH(CAST(o.name AS BLOB))
         OR LENGTH(o.type) <> LENGTH(CAST(o.type AS BLOB))
         OR LENGTH(o.author) <> LENGTH(CAST(o.author AS BLOB))

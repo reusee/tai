@@ -1,6 +1,7 @@
 package records
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,6 +95,33 @@ func TestSearchRecordNodes(t *testing.T) {
 	}
 }
 
+// TestSearchRecordNodesEscapesLikeMetacharacters verifies that the LIKE
+// metacharacters of a keyword match themselves: the underscore in "a_b"
+// selects the node that holds the literal text and not a node where it would
+// stand for any character, so the ESCAPE clause and escapeLikePattern agree.
+// See TheoryOfGlobalRecordSearch.
+func TestSearchRecordNodesEscapesLikeMetacharacters(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("escape")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "literal", tree.TypeModel, tree.AuthorModel, "a_b"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Write("root", "wildcard", tree.TypeModel, tree.AuthorModel, "axb"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		matches, err := searchRecordNodes(recorder, "a_b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) != 1 || matches[0].NodeName != "literal" {
+			t.Fatalf("expected the literal underscore node alone, got %+v", matches)
+		}
+	})
+}
+
 func TestRecordSearchUnicodeCaseFolding(t *testing.T) {
 	scope := dscope.New(
 		modes.ForTest(t),
@@ -123,20 +151,19 @@ func TestRecordSearchUnicodeCaseFolding(t *testing.T) {
 	if len(matches) != 1 || matches[0].NodeName != "unicode" {
 		t.Fatalf("Unicode case-folded search missed the node: %+v", matches)
 	}
-	result, err := scope.Get[QueryRecord]()(RecordQuery{Keyword: "ärger"})
+	result, err := scope.Get[QueryRecord]()(RecordQuery{XPath: `//node[contains(lower-case(.), 'ärger')]`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Nodes) != 1 || result.Nodes[0].Name != "unicode" {
-		t.Fatalf("Unicode case-folded query missed the node: %+v", result.Nodes)
+	if len(result.Matches) != 1 || result.Matches[0].Name != "unicode" {
+		t.Fatalf("Unicode case-folded query missed the node: %+v", result.Matches)
 	}
 }
 
-// TestQueryRecord verifies the structured record query: the type filter
-// narrows by full type, name segment, prefix, and single-colon spelling; the
-// keyword filter matches content and metadata; the session filter selects one
-// record and rejects an unknown id; content is opt-in; and a limit reports that
-// it stopped the query. See TheoryOfRecordQuery.
+// TestQueryRecord verifies the xpath record query: one expression selects
+// nodes from the records document by type, content, session, and position,
+// most recent session first, and a scalar expression yields its value.
+// See TheoryOfRecordQuery.
 func TestQueryRecord(t *testing.T) {
 	scope := dscope.New(
 		modes.ForTest(t),
@@ -174,148 +201,393 @@ func TestQueryRecord(t *testing.T) {
 	}
 	recorder.EndSession(nil)
 
-	// A full type filter selects one kind across sessions, most recent
+	// A type predicate selects one kind across sessions, most recent
 	// session first.
-	result, err := query(RecordQuery{Types: []string{"block::summary"}})
+	result, err := query(RecordQuery{XPath: `//node[@type='block::summary']`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Nodes) != 2 {
-		t.Fatalf("expected 2 summary nodes, got %+v", result.Nodes)
+	if len(result.Matches) != 2 {
+		t.Fatalf("expected 2 summary nodes, got %+v", result.Matches)
 	}
-	if result.Nodes[0].Command != "newer" || result.Nodes[1].Command != "older" {
-		t.Fatalf("expected the most recent session first, got %+v", result.Nodes)
+	if result.Matches[0].Command != "newer" || result.Matches[1].Command != "older" {
+		t.Fatalf("expected the most recent session first, got %+v", result.Matches)
 	}
-	if len(result.Sessions) != 2 {
-		t.Fatalf("expected 2 matched sessions, got %+v", result.Sessions)
-	}
-
-	// The name segment, the prefix, and the single-colon spelling select
-	// the same kind.
-	for _, typeFilter := range []string{"summary", "block", "block:summary"} {
-		result, err = query(RecordQuery{Types: []string{typeFilter}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(result.Nodes) != 2 {
-			t.Fatalf("type filter %q: expected 2 nodes, got %+v", typeFilter, result.Nodes)
-		}
+	if result.Matches[0].Name != "summary-2" || result.Matches[0].Type != tree.TypeSummary {
+		t.Fatalf("expected the summary node identity, got %+v", result.Matches[0])
 	}
 
-	// The keyword filter matches content, case-insensitively.
-	result, err = query(RecordQuery{Keyword: "BUILD"})
+	// A content predicate matches the node text, case-insensitively, and
+	// the match carries the node's content.
+	result, err = query(RecordQuery{XPath: `//node[contains(lower-case(.), 'build')]`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Nodes) != 1 || result.Nodes[0].Name != "run-error-1" {
-		t.Fatalf("expected the run-error node, got %+v", result.Nodes)
+	if len(result.Matches) != 1 || result.Matches[0].Name != "run-error-1" {
+		t.Fatalf("expected the run-error node, got %+v", result.Matches)
+	}
+	if result.Matches[0].Content != "the build failed" {
+		t.Fatalf("expected the node content, got %q", result.Matches[0].Content)
 	}
 
-	// Content is opt-in.
-	if result.Nodes[0].Content != "" {
-		t.Fatalf("content must be opt-in, got %q", result.Nodes[0].Content)
-	}
-	result, err = query(RecordQuery{Keyword: "build", Content: true})
+	// A record predicate selects one session's nodes; an unknown record id
+	// matches nothing.
+	sessionID := result.Matches[0].SessionID
+	result, err = query(RecordQuery{XPath: fmt.Sprintf(`//record[@id='%d']//node`, sessionID)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Nodes[0].Content != "the build failed" {
-		t.Fatalf("expected the node content, got %q", result.Nodes[0].Content)
+	if len(result.Matches) != 2 {
+		t.Fatalf("expected the session's 2 nodes, got %+v", result.Matches)
 	}
-
-	// The session filter selects one record; an unknown id is an error.
-	sessionID := result.Nodes[0].SessionID
-	result, err = query(RecordQuery{SessionID: sessionID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Nodes) != 2 {
-		t.Fatalf("expected the session's 2 nodes, got %+v", result.Nodes)
-	}
-	for _, n := range result.Nodes {
-		if n.SessionID != sessionID {
-			t.Fatalf("session filter leaked a node of session %d", n.SessionID)
+	for _, m := range result.Matches {
+		if m.SessionID != sessionID {
+			t.Fatalf("session predicate leaked a node of session %d", m.SessionID)
 		}
 	}
-	if _, err := query(RecordQuery{SessionID: sessionID + 100}); err == nil {
-		t.Fatal("expected an error for an unknown record id")
+	result, err = query(RecordQuery{XPath: `//record[@id='99999']//node`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matches) != 0 {
+		t.Fatalf("expected no match for an unknown record id, got %+v", result.Matches)
 	}
 
-	// A limit that stops the query reports it; a limit equal to the match
-	// count does not.
-	result, err = query(RecordQuery{Limit: 1})
+	// A positional predicate narrows to the newest record; a scalar
+	// expression yields its value.
+	result, err = query(RecordQuery{XPath: `//record[1]//node`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Nodes) != 1 || !result.Truncated {
-		t.Fatalf("expected one node and a truncation note, got %+v", result)
+	if len(result.Matches) != 1 || result.Matches[0].Name != "summary-2" {
+		t.Fatalf("expected the newest record's single node, got %+v", result.Matches)
 	}
-	result, err = query(RecordQuery{Types: []string{"block::summary"}, Limit: 2})
+	result, err = query(RecordQuery{XPath: `count(//record)`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Nodes) != 2 || result.Truncated {
-		t.Fatalf("expected the complete 2 nodes, got %+v", result.Nodes)
+	if !result.IsValue || result.Value != "2" {
+		t.Fatalf("expected the record count, got %+v", result)
+	}
+
+	// Attribute selection yields the attribute nodes, and a union merges
+	// node-sets in document order.
+	result, err = query(RecordQuery{XPath: `//record[@command='newer']//node/@name`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matches) != 1 || result.Matches[0].Kind != "attribute" ||
+		result.Matches[0].Name != "name" || result.Matches[0].Content != "summary-2" ||
+		result.Matches[0].Command != "newer" {
+		t.Fatalf("expected the newer record's node name attribute, got %+v", result.Matches)
+	}
+	result, err = query(RecordQuery{XPath: `//record[@command='older']//node | //record[@command='newer']//node`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matches) != 3 || result.Matches[0].Command != "newer" ||
+		result.Matches[1].Command != "older" || result.Matches[2].Command != "older" {
+		t.Fatalf("expected all 3 nodes in document order, got %+v", result.Matches)
 	}
 }
 
-// TestParseRecordQuery verifies the query-record parameter parsing: the
-// documented keys map onto the query, the session-tree parent parameter is
-// ignored, an empty header queries everything, and an unknown key or a
-// malformed value is rejected. See TheoryOfRecordQuery.
+// TestRecordQueryLegacyRecordConversion verifies the compatibility rule for
+// records written before the document store existed: a session whose
+// operation stream is recorded and whose document row is missing is converted
+// when the database opens, and the converted record shares one document with
+// the records materialized at session close, most recent first.
+// See TheoryOfRecordDocuments.
+func TestRecordQueryLegacyRecordConversion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy := (Module{}).Recorder(DBPath(path), Enabled(true))
+	if legacy == nil {
+		t.Fatal("expected a recorder")
+	}
+	legacy.StartSession("legacy")
+	tr := tree.New().WithOpSink(legacy.Sink())
+	if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "old question"); err != nil {
+		t.Fatal(err)
+	}
+	legacy.EndSession(nil)
+	// An old record holds its operation stream and no document row.
+	if _, err := legacy.db.Exec(`DELETE FROM record_documents`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opening the database converts the record from its operation stream.
+	recorder := (Module{}).Recorder(DBPath(path), Enabled(true))
+	if recorder == nil {
+		t.Fatal("expected to reopen the database")
+	}
+	recorder.StartSession("current")
+	tr = tree.New().WithOpSink(recorder.Sink())
+	if _, err := tr.Write("root", "user-2", tree.TypeUser, tree.AuthorUser, "new question"); err != nil {
+		t.Fatal(err)
+	}
+	recorder.EndSession(nil)
+
+	result, err := queryRecord(recorder, RecordQuery{XPath: `//node[@type='message::user']`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matches) != 2 {
+		t.Fatalf("expected the legacy and the new user node, got %+v", result.Matches)
+	}
+	if result.Matches[0].Command != "current" || result.Matches[1].Command != "legacy" {
+		t.Fatalf("expected the newest record first, got %+v", result.Matches)
+	}
+	if result.Matches[1].Content != "old question" {
+		t.Fatalf("the converted legacy node must keep its content, got %q", result.Matches[1].Content)
+	}
+	result, err = queryRecord(recorder, RecordQuery{XPath: `count(//record)`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsValue || result.Value != "2" {
+		t.Fatalf("expected both records in one document, got %+v", result)
+	}
+}
+
+// TestRecordDocumentStaleStreamReconversion verifies the compatibility rule
+// for a document another process materialized while its session still
+// recorded: when the operation stream grew past the document, opening the
+// database converts the record again, so the query sees the whole stream.
+// See TheoryOfRecordDocuments.
+func TestRecordDocumentStaleStreamReconversion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stale.db")
+	first := (Module{}).Recorder(DBPath(path), Enabled(true))
+	if first == nil {
+		t.Fatal("expected a recorder")
+	}
+	first.StartSession("stale")
+	tr := tree.New().WithOpSink(first.Sink())
+	if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "first"); err != nil {
+		t.Fatal(err)
+	}
+	first.EndSession(nil)
+	sessionID, err := latestSessionID(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stream grew past the materialized document, as when another
+	// process converted the record while this session still recorded and
+	// the recording process then stopped without closing the session.
+	if _, err := first.db.Exec(
+		`INSERT INTO tree_ops (session_id, seq, time, kind, parent, name, type, author, content)
+		 VALUES (?, 2, '2026-01-01T00:00:00Z', 'write', 'root', 'user-2', 'message::user', 'user', 'second')`,
+		sessionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	second := (Module{}).Recorder(DBPath(path), Enabled(true))
+	if second == nil {
+		t.Fatal("expected to reopen the database")
+	}
+	result, err := queryRecord(second, RecordQuery{XPath: `//node[@name='user-2']`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matches) != 1 || result.Matches[0].Content != "second" {
+		t.Fatalf("expected the grown stream to reach the query, got %+v", result.Matches)
+	}
+}
+
+// TestParseRecordQuery verifies the query-record block parsing: the block
+// body is the xpath expression, the session-tree parent parameter is
+// ignored, an empty body and any query parameter are rejected.
+// See TheoryOfRecordQuery.
 func TestParseRecordQuery(t *testing.T) {
-	query, err := ParseRecordQuery(map[string]string{
-		"session": "12",
-		"keyword": "widget guard",
-		"types":   "event, block::summary",
-		"authors": "model",
-		"names":   "attempt-1,attempt-2",
-		"limit":   "20",
-		"content": "true",
-		"parent":  "root",
+	query, err := ParseRecordQuery(map[string]string{"parent": "root"}, "  //node[@type='block::summary']\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query.XPath != `//node[@type='block::summary']` {
+		t.Fatalf("unexpected xpath: %q", query.XPath)
+	}
+
+	// An empty body is rejected with the required shape.
+	if _, err := ParseRecordQuery(nil, " \n"); err == nil {
+		t.Fatal("expected an error for an empty body")
+	} else if !strings.Contains(err.Error(), "xpath expression") {
+		t.Fatalf("the error must state what the body holds, got %v", err)
+	}
+
+	// A header parameter is rejected: the block carries no query parameter.
+	if _, err := ParseRecordQuery(map[string]string{"session": "12"}, `//node`); err == nil {
+		t.Fatal("expected an error for a query parameter")
+	} else if !strings.Contains(err.Error(), "body") {
+		t.Fatalf("the error must point at the block body, got %v", err)
+	}
+}
+
+// TestQueryRecordNestedNodeContent verifies that a matched node element
+// carries its own text as content, not the text of the nodes nested inside
+// it, so a match reads like the node the session wrote.
+// See TheoryOfRecordQuery.
+func TestQueryRecordNestedNodeContent(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("nested")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		var err error
+		tr, err = tr.Write("root", "parent-1", tree.TypeModel, tree.AuthorModel, "parent text")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Write("parent-1", "child-1", tree.TypeSummary, tree.AuthorModel, "child text"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//node[@name='parent-1']`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Content != "parent text" {
+			t.Fatalf("expected the node's own text, got %+v", result.Matches)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if query.SessionID != 12 || query.Keyword != "widget guard" ||
-		query.Limit != 20 || !query.Content {
-		t.Fatalf("unexpected query: %+v", query)
-	}
-	if len(query.Types) != 2 || query.Types[1] != "block::summary" {
-		t.Fatalf("unexpected types: %+v", query.Types)
-	}
-	if len(query.Authors) != 1 || query.Authors[0] != "model" {
-		t.Fatalf("unexpected authors: %+v", query.Authors)
-	}
-	if len(query.Names) != 2 || query.Names[0] != "attempt-1" {
-		t.Fatalf("unexpected names: %+v", query.Names)
-	}
+}
 
-	// An empty header queries everything.
-	empty, err := ParseRecordQuery(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if empty.SessionID != 0 || empty.Keyword != "" || len(empty.Types) != 0 ||
-		len(empty.Authors) != 0 || len(empty.Names) != 0 ||
-		empty.Limit != 0 || empty.Content {
-		t.Fatalf("expected the zero query, got %+v", empty)
-	}
+// TestRecordDocumentEscaping verifies that a record whose node content
+// carries XML metacharacters round-trips through the document store: the
+// query reads the original text back, not a truncated or malformed element.
+// See TheoryOfRecordDocuments.
+func TestRecordDocumentEscaping(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("escape")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		content := `<change a="1" b='2'>&amp; text</change>`
+		if _, err := tr.Write("root", "model-1", tree.TypeModel, tree.AuthorModel, content); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//node[@name='model-1']`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Content != content {
+			t.Fatalf("the document round trip must keep the content, got %+v", result.Matches)
+		}
+	})
+}
 
-	// An unknown parameter is rejected with the accepted list.
-	_, err = ParseRecordQuery(map[string]string{"type": "event"})
-	if err == nil {
-		t.Fatal("expected an error for an unknown parameter")
-	}
-	if !strings.Contains(err.Error(), "names") {
-		t.Fatalf("the error must name the accepted parameters, got %v", err)
-	}
+// TestXPathMatchesDocumentRoot verifies that node() matches the document
+// node, so a descendant-or-self step reaches the records root element:
+// //records selects it and //* counts it. See TheoryOfRecordXPath.
+func TestXPathMatchesDocumentRoot(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("root")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
 
-	// A malformed value is rejected.
-	if _, err := ParseRecordQuery(map[string]string{"session": "zero"}); err == nil {
-		t.Fatal("expected an error for a malformed record id")
-	}
-	if _, err := ParseRecordQuery(map[string]string{"limit": "-1"}); err == nil {
-		t.Fatal("expected an error for a negative limit")
-	}
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//records`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Name != "records" {
+			t.Fatalf("expected the records root element, got %+v", result.Matches)
+		}
+
+		result, err = queryRecord(recorder, RecordQuery{XPath: `count(//*)`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The records root, the record element, and the user node.
+		if !result.IsValue || result.Value != "3" {
+			t.Fatalf("expected 3 elements including the root, got %+v", result)
+		}
+
+		// A bare slash selects the document node, which the match view
+		// names instead of leaving its role empty.
+		result, err = queryRecord(recorder, RecordQuery{XPath: `/`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Kind != "document" {
+			t.Fatalf("expected the document node, got %+v", result.Matches)
+		}
+	})
+}
+
+// TestQueryRecordReportsCorruptDocument verifies that a stored document the
+// query cannot parse surfaces as an error instead of silently dropping the
+// record from the result. See TheoryOfRecordQuery.
+func TestQueryRecordReportsCorruptDocument(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("corrupt")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+		sessionID, err := latestSessionID(recorder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := recorder.db.Exec(
+			`UPDATE record_documents SET document = '<record>' WHERE record_id = ?`, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queryRecord(recorder, RecordQuery{XPath: `//record`}); err == nil {
+			t.Fatal("expected the corrupt document to surface as an error")
+		}
+	})
+}
+
+// TestXPathAttributeHasNoSiblings verifies that the sibling axes see no
+// siblings of an attribute node: an attribute is not among its element's
+// children, so preceding-sibling from it matches nothing. See
+// TheoryOfRecordXPath.
+func TestXPathAttributeHasNoSiblings(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("siblings")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//node/@name/preceding-sibling::node()`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 0 {
+			t.Fatalf("an attribute node has no preceding siblings, got %+v", result.Matches)
+		}
+	})
+}
+
+// TestXPathBooleanComparisonConvertsNodeSetAsWhole verifies the XPath 1.0
+// comparison rule: a boolean operand converts a node-set to a boolean as a
+// whole, so an empty node-set equals false() and a non-empty one equals
+// true(), instead of comparing node strings to the boolean one by one.
+// See TheoryOfRecordXPath.
+func TestXPathBooleanComparisonConvertsNodeSetAsWhole(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("bool")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//node[@name='missing'] = false()`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsValue || result.Value != "true" {
+			t.Fatalf("an empty node-set must equal false(), got %+v", result)
+		}
+		result, err = queryRecord(recorder, RecordQuery{XPath: `//node = true()`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsValue || result.Value != "true" {
+			t.Fatalf("a non-empty node-set must equal true(), got %+v", result)
+		}
+	})
 }

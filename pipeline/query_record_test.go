@@ -16,11 +16,11 @@ import (
 	"github.com/reusee/tai/tree"
 )
 
-// TestQueryRecordComponent verifies the query-record component: the header
-// parameters become a records.RecordQuery, the scope's query answers it, and
-// the rendered result names the matched session and node; a parameter fault is
-// fed back as text, so the model can correct the block without a failed round.
-// See records.TheoryOfRecordQuery.
+// TestQueryRecordComponent verifies the query-record component: the block
+// body becomes the records.RecordQuery xpath expression, the scope's query
+// answers it, and the rendered result names the matched session and node; a
+// malformed block is fed back as text, so the model can correct the block
+// without a failed round. See records.TheoryOfRecordQuery.
 func TestQueryRecordComponent(t *testing.T) {
 	var got records.RecordQuery
 	comps := dscope.New(
@@ -32,11 +32,13 @@ func TestQueryRecordComponent(t *testing.T) {
 			return func(query records.RecordQuery) (*records.RecordQueryResult, error) {
 				got = query
 				return &records.RecordQueryResult{
-					Query:    query,
-					Sessions: []records.SessionInfo{{ID: 3, Command: "go_module"}},
-					Nodes: []records.RecordQueryNode{{
+					Query: query,
+					Matches: []records.RecordQueryMatch{{
 						SessionID: 3,
 						Command:   "go_module",
+						StartTime: "2026-01-01T00:00:00Z",
+						Status:    "success",
+						Kind:      "node",
 						Name:      "run-error-1",
 						Type:      tree.TypeRunError,
 						Author:    tree.AuthorProgram,
@@ -51,15 +53,15 @@ func TestQueryRecordComponent(t *testing.T) {
 	comp := queryRecordComponent(t, comps)
 	result := comp.Process(context.Background(), &components.ProcessContext{
 		Blocks: []blocks.Block{{
-			Kind:       "query-record",
-			Attributes: map[string]string{"session": "3", "types": "event", "content": "true"},
+			Kind: "query-record",
+			Body: `//node[@type='event::run-error']`,
 		}},
 	})
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	if got.SessionID != 3 || len(got.Types) != 1 || !got.Content {
-		t.Fatalf("the header did not reach the query: %+v", got)
+	if got.XPath != `//node[@type='event::run-error']` {
+		t.Fatalf("the block body did not reach the query: %+v", got)
 	}
 	if len(result.Parts) != 1 {
 		t.Fatalf("expected one rendered part, got %d", len(result.Parts))
@@ -71,23 +73,22 @@ func TestQueryRecordComponent(t *testing.T) {
 		}
 	}
 
-	// An unknown parameter is fed back, and the scope query never runs.
+	// An empty body is fed back, and the scope query never runs.
 	got = records.RecordQuery{}
 	result = comp.Process(context.Background(), &components.ProcessContext{
 		Blocks: []blocks.Block{{
-			Kind:       "query-record",
-			Attributes: map[string]string{"type": "event"},
+			Kind: "query-record",
 		}},
 	})
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
 	text = string(result.Parts[0].(generators.Text))
-	if !strings.Contains(text, "unknown parameter") || !strings.Contains(text, "keyword") {
-		t.Fatalf("expected the parameter fault with the accepted keys, got %q", text)
+	if !strings.Contains(text, "xpath expression") {
+		t.Fatalf("expected the empty-body fault, got %q", text)
 	}
-	if got.SessionID != 0 || len(got.Types) != 0 {
-		t.Fatalf("a rejected query must not reach the scope query: %+v", got)
+	if got.XPath != "" {
+		t.Fatalf("a rejected block must not reach the scope query: %+v", got)
 	}
 }
 
