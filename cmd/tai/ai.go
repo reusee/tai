@@ -174,13 +174,14 @@ var AICommand = apps.New("ai",
 		// before prompting the user for input, and memory is persisted
 		// after each attempt via OnAttemptSuccess. The loop's recording
 		// session is opened through the scope's recorder, so the session
-		// is captured when -record is enabled without the command
-		// carrying the recorder itself. The result is filled into result
-		// as the run progresses; every tree yield carries the run's full
-		// session tree — the loop's own event nodes included — and the
-		// terminal error, if any, arrives with the final yield's error
-		// component. See pipeline.TheoryOfIdleHandler,
-		// pipeline.TheoryOfLoops, pipeline.TheoryOfLoopEvents and
+		// is captured by default — -no-record turns recording off —
+		// without the command carrying the recorder itself. The result
+		// is filled into result as the run progresses; every tree yield
+		// carries the run's full session tree — the loop's own event
+		// nodes included — and the terminal error, if any, arrives with
+		// the final yield's error component. See
+		// pipeline.TheoryOfIdleHandler, pipeline.TheoryOfLoops,
+		// pipeline.TheoryOfLoopEvents and
 		// records.TheoryOfInteractionRecording.
 		var result pipeline.Result
 		for _, e := range loopRun(ctx, pipeline.RunOptions{

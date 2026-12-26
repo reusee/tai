@@ -83,7 +83,8 @@ log_level?: string
 // no_memory disables user profile memory persistence.
 no_memory?: bool
 // record enables recording of interaction sessions for self-improvement
-// analysis. When enabled, every generation command records its sessions
+// analysis. Recording is on by default; set record to false to disable
+// it. When enabled, every generation command records its sessions
 // into a single sqlite database file.
 record?: bool
 // confidential_mode restricts model selection to zero-data-retention

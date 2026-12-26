@@ -262,18 +262,6 @@ func TestDecisionRequestCarriesCriterionFunction(t *testing.T) {
 	}
 }
 
-// TestReadOnlyTaskGatesChange pins the second criterion's gate: the change
-// component — the change block format and its processing — stays in the
-// pipeline unless the decision model explicitly judges the task read-only,
-// because only a task that inspects, explains, or reviews files without
-// changing them pays for a format it never uses and is invited by it to
-// change files the user did not ask to change. Every other answer, including
-// no answer at all, keeps the component: a false read-only answer would
-// withhold the deliverable, while a false not-read-only answer costs tokens
-// only. A task the model judged read-only sees the disabled-blocks notice
-// instead, so its change blocks are never silently ignored. Under -no-apply
-// the prompt stays included for the dry run the user reviews. See
-// TheoryOfTaskDecision and TheoryOfCodesComponents.
 func TestReadOnlyTaskGatesChange(t *testing.T) {
 	// An explicit read-only task: no change component, and the kind is
 	// announced as disabled.
@@ -304,18 +292,30 @@ func TestReadOnlyTaskGatesChange(t *testing.T) {
 		t.Fatal("an available change kind must not be announced as disabled")
 	}
 
-	// Under -no-apply the change prompt stays included whatever the
-	// criterion answered: the emitted blocks are the deliverable of the dry
-	// run the user reviews.
+	// The read-only omission holds under -no-apply as well: a read-only
+	// task emits no change block under any apply setting.
 	scope = decisionTestScope(t, &decisionTestGenerator{programming: true, readOnly: true}, "explain this parser").Fork(
 		func() flags.Apply { return false },
 	)
 	prompt = string(scope.Get[SystemPrompt]())
+	if strings.Contains(prompt, "Change Block Kind") {
+		t.Fatal("a read-only task must not introduce the change block kind under -no-apply")
+	}
+	if !strings.Contains(prompt, "change blocks are not processed in this session") {
+		t.Fatal("a read-only task must announce the disabled change kind under -no-apply")
+	}
+
+	// Under -no-apply a writable task keeps the change prompt: the emitted
+	// blocks are the deliverable of the dry run the user reviews.
+	scope = decisionTestScope(t, &decisionTestGenerator{programming: true}, "fix the parser bug").Fork(
+		func() flags.Apply { return false },
+	)
+	prompt = string(scope.Get[SystemPrompt]())
 	if !strings.Contains(prompt, "Change Block Kind") {
-		t.Fatal("under -no-apply the change prompt stays included")
+		t.Fatal("under -no-apply a writable task keeps the change prompt")
 	}
 	if strings.Contains(prompt, "change blocks are not processed in this session") {
-		t.Fatal("under -no-apply change must not be announced as disabled")
+		t.Fatal("under -no-apply a kept change kind must not be announced as disabled")
 	}
 }
 

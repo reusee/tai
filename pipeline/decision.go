@@ -71,9 +71,10 @@ task decision theory:
   change block format — the deliverable — while a false not-read-only answer
   costs tokens only. Every failure and every judgment are logged, so a decision
   model that never answers a declared question is visible.
-- The judgment never overrides -no-apply: the change component's prompt stays
-  included there for the dry run the user reviews, whatever the read-only
-  answer is (see TheoryOfCodesComponents).
+- The read-only omission holds under -no-apply as well: a writable task keeps
+  the change prompt there for the dry run the user reviews, while a read-only
+  task emits no change block under any apply setting (see
+  TheoryOfCodesComponents).
 - The decision request runs outside the generation state, so its token spend is
   not part of the attempt statistics; the generator's own log records it.
 - The decision joins the session tree as a session-level record: one

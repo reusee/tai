@@ -61,7 +61,7 @@ tai ping -model gemini-pro
 Record sessions, then review them:
 
 ```
-tai -record -model gemini-pro chat "fix the failing test"
+tai -model gemini-pro chat "fix the failing test"
 tai record
 tai record -session 3
 tai record -analyze -session 3
@@ -118,7 +118,7 @@ A model name is one of: a generator name or alias from your configuration, a var
 | `-apply` / `-no-apply` | Apply change blocks to the working tree during generation. On by default |
 | `-shell` / `-no-shell` | Enable shell command execution. The flag grants every command; `allowed_shell_commands` applies only without it |
 | `-no-memory` / `-no-mem` | Disable user profile memory persistence (`ai` command) |
-| `-record` / `-no-record` | Record interaction sessions for later analysis |
+| `-record` / `-no-record` | Record interaction sessions for later analysis. Recording is on by default; `-no-record` turns it off |
 | `-repl` | Start the Starlark debug REPL instead of a generation run (Go module default command) |
 
 ### Context
@@ -151,7 +151,7 @@ A model name is one of: a generator name or alias from your configuration, a var
 | `-analyze` | Send the session transcript to the model and print an improvement analysis. Without `-session`, the most recent session is analyzed |
 | `-limit <n>` | Number of sessions the plain listing prints. Defaults to 10; `0` or a negative value lists every session |
 
-A session is recorded only when the recorded run enables recording with `-record`. The `record` subcommand reads the session database without it.
+Every generation command records its sessions by default; `-no-record` or the `record: false` configuration turns recording off. The `record` subcommand reads the session database either way.
 
 In a terminal, `tai record` and `tai record -session <id>` open the record browser instead of printing text. The browser lists every record, opens one to browse its session tree, and searches keywords with `/`. `tai record -analyze` keeps the generation UI, because the analysis streams model output.
 

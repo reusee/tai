@@ -48,12 +48,13 @@ yes, so only a task that inspects, explains, or reviews files without changing
 them omits the change block format. Every other task keeps the component — a
 false read-only answer would withhold the deliverable, while a false
 not-read-only answer costs tokens only — and a failed or skipped judgment
-keeps it too. An omitted change joins the disabled-blocks notice below, so the
-model is told the format is unavailable instead of having its blocks silently
-ignored (see TheoryOfTaskDecision). Under -no-apply the change prompt is still
-included and change is deliberately not listed as disabled: the blocks are the
-deliverable of a dry run, reviewed by the user, so the model must keep
-emitting them. See components.TheoryOfDisabledBlocks.
+keeps it too. The omission holds under every apply setting: a read-only task
+emits no change block under -no-apply either, so the format leaves the prompt
+and change joins the disabled-blocks notice below, telling the model the
+format is unavailable instead of leaving its blocks silently ignored (see
+TheoryOfTaskDecision). Under -no-apply a writable task keeps the prompt only,
+because the blocks are the deliverable of a dry run the user reviews; change
+is not listed as disabled there. See components.TheoryOfDisabledBlocks.
 
 Shell processing is enabled by the shell flag or by a configured command
 allowlist, which is the user's own decision to let the model run the listed
@@ -336,33 +337,29 @@ func (Module) CodesComponents(
 		PromptSection: SessionTreeSystemPrompt,
 	})
 
-	// Change component: the change block format and its processing. The
-	// component stays in the set unless the task decision explicitly
-	// answers the read-only criterion yes: only a task that inspects,
-	// explains, or reviews files without changing them omits the format,
-	// because such a task pays for a format it never uses and is invited
-	// by it to change files the user did not ask to change. A failed or
-	// skipped judgment fails open and keeps the component. Under -no-apply
-	// the prompt is still included — the emitted blocks are the deliverable
-	// of a dry run the user reviews — and an omitted change is announced
-	// through the disabled-blocks notice below. See
-	// TheoryOfCodesComponents and TheoryOfTaskDecision.
-	if bool(apply) && !bool(readOnlyTask) {
-		comps = append(comps, components.Component{
+	// Change component: the change block format and the processing that
+	// applies the blocks when apply is on. The component stays in the set
+	// only when the task decision did not answer the read-only criterion
+	// yes: a task that inspects, explains, or reviews files without
+	// changing them omits the format under every apply setting, because it
+	// would pay for a format whose blocks it never emits, and the kind is
+	// announced through the disabled-blocks notice below instead. A failed
+	// or skipped judgment fails open and keeps the component. Under
+	// -no-apply a writable task keeps the prompt and loses only the
+	// processing: the emitted blocks are the deliverable of a dry run the
+	// user reviews. See TheoryOfCodesComponents and TheoryOfTaskDecision.
+	if !bool(readOnlyTask) {
+		changeComponent := components.Component{
 			Kind:          "change",
 			PromptSection: changes.ChangeBlockPrompt,
-			Process: func(ctx context.Context, pctx *components.ProcessContext) components.ProcessResult {
+		}
+		if bool(apply) {
+			changeComponent.Process = func(ctx context.Context, pctx *components.ProcessContext) components.ProcessResult {
 				err := applyChangeBlocks(pctx.Blocks, pctx.Root)
 				return components.ProcessResult{Err: err}
-			},
-		})
-	} else if !bool(apply) {
-		// Change blocks are not applied when -no-apply is set; the
-		// prompt is still included so the model knows the format.
-		comps = append(comps, components.Component{
-			Kind:          "change",
-			PromptSection: changes.ChangeBlockPrompt,
-		})
+			}
+		}
+		comps = append(comps, changeComponent)
 	}
 
 	// Go-test component: run Go tests after change blocks are applied.
@@ -459,17 +456,16 @@ func (Module) CodesComponents(
 	// explicitly judged read-only, are announced explicitly instead of
 	// leaving their slots silent. A model that emits an unavailable kind
 	// from habit would have it silently ignored while implying an action
-	// that never happened. Under -no-apply the change prompt above is still
-	// included and change is deliberately not listed as disabled: the
-	// blocks are the deliverable of a dry run. Self-prompt needs no entry:
-	// it stays available in every session and reports a dry run instead of
-	// writing. See components.TheoryOfDisabledBlocks and
-	// TheoryOfCodesComponents.
+	// that never happened. Under -no-apply a writable task keeps the change
+	// prompt above and change is not listed as disabled: the blocks are the
+	// deliverable of a dry run. Self-prompt needs no entry: it stays
+	// available in every session and reports a dry run instead of writing.
+	// See components.TheoryOfDisabledBlocks and TheoryOfCodesComponents.
 	var disabled []string
 	if !allowedShellCommands.ShellEnabled(bool(flagShell)) {
 		disabled = append(disabled, "shell")
 	}
-	if bool(apply) && bool(readOnlyTask) {
+	if bool(readOnlyTask) {
 		disabled = append(disabled, "change")
 	}
 	if len(disabled) > 0 {

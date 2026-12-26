@@ -11,6 +11,7 @@ import (
 	"github.com/reusee/tai/generators"
 	"github.com/reusee/tai/modes"
 	"github.com/reusee/tai/pipeline"
+	"github.com/reusee/tai/records"
 )
 
 // TestForkTUIDisplayCancelsRunOnQuit pins the exit path: the display's
@@ -24,8 +25,14 @@ func TestForkTUIDisplayCancelsRunOnQuit(t *testing.T) {
 	// See TheoryOfTUIExit.
 	defer func() { tuiRunCancel = runCancellation{} }()
 	tui := newTUIForTest()
+	// A nil recorder keeps the recording path inert: recording is on by
+	// default, and resolving the module's recorder provider would open
+	// the user's database. See
+	// records.TheoryOfInteractionRecording.
 	scope := forkTUIDisplay(
-		dscope.New(modes.ForTest(t), new(pipeline.Module)),
+		dscope.New(modes.ForTest(t), new(pipeline.Module)).Fork(
+			func() *records.Recorder { return nil },
+		),
 		tui,
 	)
 	run := scope.Get[pipeline.Run]()
@@ -104,8 +111,14 @@ func TestRunCancellationLatchesQuitBeforeRegistration(t *testing.T) {
 func TestForkTUIDisplaySkipsPhaseErrorRecoveryOnQuit(t *testing.T) {
 	defer func() { tuiRunCancel = runCancellation{} }()
 	tui := newTUIForTest()
+	// A nil recorder keeps the recording path inert: recording is on by
+	// default, and resolving the module's recorder provider would open
+	// the user's database. See
+	// records.TheoryOfInteractionRecording.
 	scope := forkTUIDisplay(
-		dscope.New(modes.ForTest(t), new(pipeline.Module)),
+		dscope.New(modes.ForTest(t), new(pipeline.Module)).Fork(
+			func() *records.Recorder { return nil },
+		),
 		tui,
 	)
 	run := scope.Get[pipeline.Run]()

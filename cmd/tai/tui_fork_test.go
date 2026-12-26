@@ -8,6 +8,7 @@ import (
 	"github.com/reusee/tai/generators"
 	"github.com/reusee/tai/modes"
 	"github.com/reusee/tai/pipeline"
+	"github.com/reusee/tai/records"
 	"github.com/reusee/tai/taiui"
 	"github.com/reusee/tai/tree"
 )
@@ -22,8 +23,14 @@ import (
 // pipeline.TheoryOfLoopEvents.
 func TestForkTUIDisplayForwardsTreesToTUI(t *testing.T) {
 	tui := newTUIForTest()
+	// A nil recorder keeps the recording path inert: recording is on by
+	// default, and resolving the module's recorder provider would open
+	// the user's database. See
+	// records.TheoryOfInteractionRecording.
 	scope := forkTUIDisplay(
-		dscope.New(modes.ForTest(t), new(pipeline.Module)),
+		dscope.New(modes.ForTest(t), new(pipeline.Module)).Fork(
+			func() *records.Recorder { return nil },
+		),
 		tui,
 	)
 
@@ -157,8 +164,14 @@ func TestForkTUIDisplayForwardsGoalTreeToTUI(t *testing.T) {
 // TheoryOfTUIDisplayFork and pipeline.TheoryOfRunDecorators.
 func TestForkTUIDisplayKeepsSessionTreeContinuation(t *testing.T) {
 	tui := newTUIForTest()
+	// A nil recorder keeps the recording path inert: recording is on by
+	// default, and resolving the module's recorder provider would open
+	// the user's database. See
+	// records.TheoryOfInteractionRecording.
 	scope := forkTUIDisplay(
-		dscope.New(modes.ForTest(t), new(pipeline.Module)),
+		dscope.New(modes.ForTest(t), new(pipeline.Module)).Fork(
+			func() *records.Recorder { return nil },
+		),
 		tui,
 	)
 	// Simulate the goal runner: the loop node exists in the run tree

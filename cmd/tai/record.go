@@ -19,11 +19,11 @@ analysis.
 - tai record -analyze [-session 5] -> analyze session 5 (or the most
   recent session) with the model
 
-Recording itself is enabled by the -record flag; every generation command
-(the auto-detected default, ai, next) records through the unified
-generation loop. The record subcommand works regardless of whether
-recording is enabled, because the interaction database is opened on every
-run.
+Recording itself is on by default; every generation command (the
+auto-detected default, ai, next) records through the unified generation
+loop, and -no-record or the record config path set to false turns it off.
+The record subcommand works regardless of whether recording is enabled,
+because the interaction database is opened on every run.
 See records.TheoryOfInteractionRecording.
 `
 

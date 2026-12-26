@@ -66,10 +66,11 @@ document per recorded session, the query surface; see
 TheoryOfRecordDocuments). The default database path is overridable via
 the DBPath provider (tests use a temporary directory).
 
-Recording is enabled by the -record flag (or the "record" config path)
-and disabled by -no-record. When disabled, the recorder still opens the
-database so the record subcommand can query sessions, but no operations
-are written.
+Recording is enabled by default. The -no-record flag or the "record"
+config path set to false disables it; -record turns it back on, overriding
+a configuration that disabled it. When disabled, the recorder still opens
+the database so the record subcommand can query sessions, but no
+operations are written.
 
 The analysis pass (records.RunAnalysis) renders a session's transcript —
 the event stream of its recorded operations — and sends it to the
@@ -127,13 +128,17 @@ func (Module) DBPath() DBPath {
 	return DBPath(filepath.Join(dir, "tai-tree.db"))
 }
 
-// Enabled controls whether session recording is active. Recording is
-// enabled by the -record flag or the "record" config path.
-// See TheoryOfInteractionRecording.
+// Enabled controls whether session recording is active. Recording is on
+// by default; the -no-record flag or the "record" config path set to
+// false turns it off, and -record turns it back on, overriding a
+// configuration that disabled it. See TheoryOfInteractionRecording.
 type Enabled bool
 
+// Module.Enabled provider: recording is on by default; the -no-record
+// flag or the "record" config path set to false turns it off, and
+// -record turns it back on. See TheoryOfInteractionRecording.
 func (Module) Enabled() Enabled {
-	return false
+	return true
 }
 
 var _ configs.Config = Enabled(false)

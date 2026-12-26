@@ -59,6 +59,30 @@ func withRecorder(t *testing.T, enabled bool, fn func(*Recorder)) {
 	fn(recorder)
 }
 
+// TestRecorderEnabledByDefault pins the default: recording is on unless
+// the user turns it off with -no-record or the record config path.
+// See TheoryOfInteractionRecording.
+func TestRecorderEnabledByDefault(t *testing.T) {
+	scope := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+		stubGetDefaultGenerator,
+		stubBuildGenerate,
+	)
+	if !bool(scope.Get[Enabled]()) {
+		t.Fatal("recording must be enabled by default")
+	}
+	recorder := scope.Fork(func() DBPath {
+		return DBPath(filepath.Join(t.TempDir(), "test.db"))
+	}).Get[*Recorder]()
+	if recorder == nil {
+		t.Fatal("recorder is nil")
+	}
+	if !recorder.Enabled() {
+		t.Fatal("the default recorder must be enabled")
+	}
+}
+
 func TestRecorderWritesTreeOperations(t *testing.T) {
 	withRecorder(t, true, func(recorder *Recorder) {
 		recorder.StartSession("test-command")
