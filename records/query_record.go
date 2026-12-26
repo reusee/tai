@@ -1,6 +1,7 @@
 package records
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -25,6 +26,11 @@ Record query theory:
   replays an operation stream. Records converted from the operation stream
   when the database opened and records materialized when a session closed
   share one document, so the query cannot tell the two apart.
+- The query sees the window the load budget allows: the most recent
+  sessions. A result carries the count of the sessions the budget left
+  out, so the model knows the limit of what it has read. Queries run one
+  at a time: several query blocks in one response cost the memory of one
+  document, not one per block.
 - A node-set result carries one match per selected node in document order —
   most recent session first — with the session metadata of the record that
   holds it; a scalar result (string, number, boolean) carries its value
@@ -64,10 +70,11 @@ Use the "query-record" kind to query the recorded interaction sessions. The bloc
 - //record[1]//node[@type='block::summary'] - the summary nodes of the most recent session.
 - //node[contains(lower-case(.), 'widget')] - every node whose text mentions widget.
 - //node[@author='user' and @type='message::user']/text() - the text of the user input nodes.
-- count(//record) - the number of recorded sessions.
+- count(//record) - the number of recorded sessions in the document.
 
 **Rules:**
 - The query reads the records document. Use it to learn what earlier sessions did — the errors they hit, the summaries they wrote, the changes they applied — and to read one session's details by its record id.
+- The document holds the most recent sessions that fit the query load budget. When sessions were left out, the result header names the count, and the query matches only what the document holds.
 - The block body is the xpath expression. An empty body or an invalid expression is fed back as an error in the next round.
 - Query results are NOT available in the current response: they arrive as user content at the start of the NEXT round.
 - Do NOT emit change blocks whose content depends on the query result: the results have not arrived yet.
@@ -117,6 +124,10 @@ type RecordQueryResult struct {
 	// boolean rather than a node-set; Value carries it.
 	IsValue bool
 	Value   string
+	// OmittedSessions counts the recorded sessions the query load budget
+	// kept out of the document, so the result states the limit of what the
+	// query read. See TheoryOfRecordDocuments.
+	OmittedSessions int
 }
 
 // ParseRecordQuery interprets one query-record block: the block body is
@@ -158,15 +169,32 @@ func queryRecord(recorder *Recorder, query RecordQuery) (*RecordQueryResult, err
 	if err != nil {
 		return nil, fmt.Errorf("invalid xpath: %v", err)
 	}
-	doc, err := loadRecordsDocument(recorder)
+	// One document at a time: a response that emits several query-record
+	// blocks prefetches them all, and without the lock every block would
+	// materialize its own records document at the same moment. The lock
+	// covers the evaluation too: the document stays live while its query
+	// evaluates, so a load that starts beside a running evaluation costs
+	// the memory of two documents. See TheoryOfRecordQuery.
+	recorder.queryMu.Lock()
+	defer recorder.queryMu.Unlock()
+	doc, omitted, err := loadRecordsDocument(recorder)
 	if err != nil {
 		return nil, err
 	}
-	value, err := evalXPath(expr, &xpEvalContext{node: doc, position: 1, size: 1, doc: doc})
+	// The string-building budget is shared by every node of the document
+	// this query evaluates: a predicate that materializes the subtree text
+	// of every candidate node would otherwise build one copy per node and
+	// exhaust the process's memory. See TheoryOfRecordXPath.
+	budget := &stringBudget{limit: xpathStringBudget}
+	doc.setBudget(budget)
+	value, err := evalXPath(expr, &xpEvalContext{node: doc, position: 1, size: 1, doc: doc, budget: budget})
 	if err != nil {
+		if errors.Is(err, errXPathBudgetExceeded) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("invalid xpath: %v", err)
 	}
-	result := &RecordQueryResult{Query: query}
+	result := &RecordQueryResult{Query: query, OmittedSessions: omitted}
 	if value.kind != xpKindNodeSet {
 		result.IsValue = true
 		result.Value = value.toString()

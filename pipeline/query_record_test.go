@@ -92,6 +92,22 @@ func TestQueryRecordComponent(t *testing.T) {
 	}
 }
 
+// TestRenderRecordQueryResultOmittedSessions verifies that a query result
+// whose load budget left sessions out names the count in the rendered
+// header, and a complete document renders no such notice. See
+// records.TheoryOfRecordDocuments.
+func TestRenderRecordQueryResultOmittedSessions(t *testing.T) {
+	omitted := renderRecordQueryResult(&records.RecordQueryResult{OmittedSessions: 2})
+	if !strings.Contains(omitted, "most recent sessions that fit") ||
+		!strings.Contains(omitted, "2 session(s) were left out") {
+		t.Fatalf("expected the omitted-session notice, got %q", omitted)
+	}
+	complete := renderRecordQueryResult(&records.RecordQueryResult{})
+	if strings.Contains(complete, "session(s) were left out") {
+		t.Fatalf("a complete document must render no omitted-session notice, got %q", complete)
+	}
+}
+
 // TestSystemPromptQueryRecordBlock verifies that the query-record kind is
 // taught in the codes session and follows the stop-and-wait discipline.
 // See records.TheoryOfRecordQuery and blocks.TheoryOfSummaryBlocks.

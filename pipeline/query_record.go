@@ -94,6 +94,10 @@ func computeRecordQueryBlock(
 func renderRecordQueryResult(result *records.RecordQueryResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[record query result: %d match(es)]\n", len(result.Matches))
+	if result.OmittedSessions > 0 {
+		fmt.Fprintf(&b, "the records document holds the most recent sessions that fit the query load budget; %d session(s) were left out\n",
+			result.OmittedSessions)
+	}
 	if result.IsValue {
 		fmt.Fprintf(&b, "%s\n\n", result.Value)
 		return b.String()

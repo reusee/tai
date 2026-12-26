@@ -1,6 +1,7 @@
 package records
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -27,6 +28,13 @@ XPath theory:
   node string value; a boolean operand converts a node-set as a whole to
   true or false by emptiness; an equality with a boolean operand compares
   booleans first; relational comparisons compare numbers.
+- An evaluation builds subtree strings: a predicate that reads the string
+  value of a candidate node materializes that node's whole subtree text,
+  so a predicate evaluated once per node copies the document's text once
+  per node and grows quadratically on a deep tree. Every evaluation
+  charges one shared string budget — xpathStringBudget — and fails with a
+  budget error once the budget is spent, so the query yields a correction
+  message instead of exhausting the process's memory.
 - The subset is deliberate: the query-record block prompt lists exactly
   the constructs the parser accepts, and any other construct is a parse
   error that names the fault, so a model can correct the expression in the
@@ -726,14 +734,52 @@ func formatXPathNumber(f float64) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
+// xpathStringBudget bounds the total string bytes one query builds while
+// evaluating XPath over the records document. A predicate that calls
+// stringValue on the subtree of every candidate node allocates one copy
+// of that subtree text per node, which grows quadratically on a deeply
+// nested document; the evaluation charges every subtree string it builds
+// and fails with errXPathBudgetExceeded once the budget runs out, so a
+// model gets an error to narrow the query instead of a dead process. See
+// TheoryOfRecordXPath.
+var xpathStringBudget int64 = 256 << 20
+
+// errXPathBudgetExceeded reports that one query built more string bytes
+// than xpathStringBudget allows. See TheoryOfRecordXPath.
+var errXPathBudgetExceeded = errors.New("xpath evaluation built more string bytes than its budget allows; narrow the expression")
+
+// stringBudget is the string-building budget shared by every node of the
+// one document a query evaluates. See TheoryOfRecordXPath.
+type stringBudget struct {
+	limit int64
+	used  int64
+}
+
 type xpEvalContext struct {
 	node     *xmlNode
 	position int
 	size     int
 	doc      *xmlNode
+	// budget is shared by every context of one query's evaluation, so
+	// the string bytes an expression builds across nodes are counted
+	// against one limit. See TheoryOfRecordXPath.
+	budget *stringBudget
+}
+
+// checkBudget reports that the query's string-building budget is spent.
+// See TheoryOfRecordXPath.
+func (ctx *xpEvalContext) checkBudget() error {
+	if ctx.budget != nil && ctx.budget.used > ctx.budget.limit {
+		return fmt.Errorf("%w (built %d bytes, budget %d)",
+			errXPathBudgetExceeded, ctx.budget.used, ctx.budget.limit)
+	}
+	return nil
 }
 
 func evalXPath(expr xpathExpr, ctx *xpEvalContext) (xpValue, error) {
+	if err := ctx.checkBudget(); err != nil {
+		return xpValue{}, err
+	}
 	switch e := expr.(type) {
 	case *xpLiteral:
 		return xpString(e.value), nil
@@ -803,45 +849,61 @@ func evalXPathBinary(e *xpBinary, ctx *xpEvalContext) (xpValue, error) {
 	if err != nil {
 		return xpValue{}, err
 	}
-	return xpBoolean(compareXPathValues(e.op, left, right)), nil
+	matched, err := compareXPathValues(e.op, left, right, ctx)
+	if err != nil {
+		return xpValue{}, err
+	}
+	return xpBoolean(matched), nil
 }
 
-func compareXPathValues(op string, l, r xpValue) bool {
+// compareXPathValues evaluates one comparison over XPath values. A
+// node-set operand compares node by node by string value, so every node
+// the comparison visits charges the shared string budget, and a
+// comparison that spends the budget fails instead of running through
+// every node pair. See TheoryOfRecordXPath.
+func compareXPathValues(op string, l, r xpValue, ctx *xpEvalContext) (bool, error) {
 	// XPath 1.0: a boolean operand converts the other operand as a whole.
 	// A node-set becomes true when it holds any node, not node by node.
 	// See TheoryOfRecordXPath.
 	if (l.kind == xpKindBoolean || r.kind == xpKindBoolean) &&
 		(l.kind == xpKindNodeSet || r.kind == xpKindNodeSet) {
-		return compareXPathScalars(op, xpBoolean(l.toBool()), xpBoolean(r.toBool()))
+		return compareXPathScalars(op, xpBoolean(l.toBool()), xpBoolean(r.toBool())), nil
 	}
-	if l.kind == xpKindNodeSet || r.kind == xpKindNodeSet {
-		switch {
-		case l.kind == xpKindNodeSet && r.kind == xpKindNodeSet:
-			for _, a := range l.nodes {
-				for _, b := range r.nodes {
-					if compareXPathScalars(op, xpString(a.stringValue()), xpString(b.stringValue())) {
-						return true
-					}
-				}
-			}
-			return false
-		case l.kind == xpKindNodeSet:
-			for _, a := range l.nodes {
-				if compareXPathScalars(op, xpString(a.stringValue()), r) {
-					return true
-				}
-			}
-			return false
-		default:
+	switch {
+	case l.kind == xpKindNodeSet && r.kind == xpKindNodeSet:
+		for _, a := range l.nodes {
 			for _, b := range r.nodes {
-				if compareXPathScalars(op, l, xpString(b.stringValue())) {
-					return true
+				if compareXPathScalars(op, xpString(a.stringValue()), xpString(b.stringValue())) {
+					return true, nil
+				}
+				if err := ctx.checkBudget(); err != nil {
+					return false, err
 				}
 			}
-			return false
 		}
+		return false, nil
+	case l.kind == xpKindNodeSet:
+		for _, a := range l.nodes {
+			if compareXPathScalars(op, xpString(a.stringValue()), r) {
+				return true, nil
+			}
+			if err := ctx.checkBudget(); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	case r.kind == xpKindNodeSet:
+		for _, b := range r.nodes {
+			if compareXPathScalars(op, l, xpString(b.stringValue())) {
+				return true, nil
+			}
+			if err := ctx.checkBudget(); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
 	}
-	return compareXPathScalars(op, l, r)
+	return compareXPathScalars(op, l, r), nil
 }
 
 func compareXPathScalars(op string, l, r xpValue) bool {
@@ -893,6 +955,15 @@ func evalXPathFunction(e *xpFunctionCall, ctx *xpEvalContext) (xpValue, error) {
 	arg := func(i int) (xpValue, error) {
 		return evalXPath(e.args[i], ctx)
 	}
+	// charge records a transient copy's bytes against the shared budget:
+	// a function called once per candidate node that builds a copy of the
+	// node's text multiplies the allocations the same way stringValue
+	// does. See TheoryOfRecordXPath.
+	charge := func(s string) {
+		if ctx.budget != nil {
+			ctx.budget.used += int64(len(s))
+		}
+	}
 	switch e.name {
 	case "last":
 		return xpNumber(float64(ctx.size)), nil
@@ -936,7 +1007,9 @@ func evalXPathFunction(e *xpFunctionCall, ctx *xpEvalContext) (xpValue, error) {
 		if err != nil {
 			return xpValue{}, err
 		}
-		return xpString(strings.Join(strings.Fields(v.toString()), " ")), nil
+		normalized := normalizeXPathSpace(v.toString())
+		charge(normalized)
+		return xpString(normalized), nil
 	case "string":
 		v, err := xpOptionalArg(e, ctx)
 		if err != nil {
@@ -993,15 +1066,48 @@ func evalXPathFunction(e *xpFunctionCall, ctx *xpEvalContext) (xpValue, error) {
 		if err != nil {
 			return xpValue{}, err
 		}
-		return xpString(strings.ToLower(v.toString())), nil
+		lowered := strings.ToLower(v.toString())
+		charge(lowered)
+		return xpString(lowered), nil
 	case "upper-case":
 		v, err := arg(0)
 		if err != nil {
 			return xpValue{}, err
 		}
-		return xpString(strings.ToUpper(v.toString())), nil
+		uppered := strings.ToUpper(v.toString())
+		charge(uppered)
+		return xpString(uppered), nil
 	}
 	return xpValue{}, fmt.Errorf("unknown xpath function %q", e.name)
+}
+
+// normalizeXPathSpace implements the XPath normalize-space function in
+// one pass: leading and trailing whitespace is dropped and every interior
+// run collapses to one space. XPath 1.0 counts the four XML whitespace
+// characters — space, tab, carriage return, and line feed — which one
+// pass tests without the intermediate slice strings.Fields allocates on a
+// large subtree text. See TheoryOfRecordXPath.
+func normalizeXPathSpace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	pendingSpace := false
+	started := false
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\n', '\r':
+			if started {
+				pendingSpace = true
+			}
+		default:
+			if pendingSpace {
+				b.WriteByte(' ')
+				pendingSpace = false
+			}
+			b.WriteRune(r)
+			started = true
+		}
+	}
+	return b.String()
 }
 
 func evalXPathLocationPath(path *xpLocationPath, ctx *xpEvalContext) ([]*xmlNode, error) {
@@ -1023,7 +1129,7 @@ func evalXPathLocationPath(path *xpLocationPath, ctx *xpEvalContext) ([]*xmlNode
 			for _, pred := range step.predicates {
 				var kept []*xmlNode
 				for i, c := range matched {
-					pctx := &xpEvalContext{node: c, position: i + 1, size: len(matched), doc: ctx.doc}
+					pctx := &xpEvalContext{node: c, position: i + 1, size: len(matched), doc: ctx.doc, budget: ctx.budget}
 					v, err := evalXPath(pred, pctx)
 					if err != nil {
 						return nil, err

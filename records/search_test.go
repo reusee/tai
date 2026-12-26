@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reusee/dscope"
 	"github.com/reusee/tai/modes"
@@ -393,6 +394,67 @@ func TestRecordDocumentStaleStreamReconversion(t *testing.T) {
 	}
 }
 
+// TestRecordDocumentOldSchemaMigration verifies that a record_documents
+// table an earlier build created without the op_count column is upgraded
+// when the database opens: the legacy row keeps its standing untouched —
+// the upgrade must not rewrite stored documents — and a session recorded
+// after the upgrade writes its document again. See TheoryOfRecordDocuments.
+func TestRecordDocumentOldSchemaMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	first := (Module{}).Recorder(DBPath(path), Enabled(true))
+	if first == nil {
+		t.Fatal("expected a recorder")
+	}
+	first.StartSession("old")
+	tr := tree.New().WithOpSink(first.Sink())
+	if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "from old schema"); err != nil {
+		t.Fatal(err)
+	}
+	first.EndSession(nil)
+	var recordID int64
+	var document string
+	if err := first.db.QueryRow(
+		`SELECT record_id, document FROM record_documents`).Scan(&recordID, &document); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the table with the shape an earlier build created: no
+	// op_count column. The document text is tampered with, so a rebuild
+	// of the legacy row would show as the original text coming back.
+	if _, err := first.db.Exec(`DROP TABLE record_documents`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.db.Exec(
+		`CREATE TABLE record_documents (record_id INTEGER PRIMARY KEY, document TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.db.Exec(
+		`INSERT INTO record_documents (record_id, document) VALUES (?, ?)`,
+		recordID, strings.Replace(document, "from old schema", "legacy untouched", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	second := (Module{}).Recorder(DBPath(path), Enabled(true))
+	if second == nil {
+		t.Fatal("expected to reopen the database")
+	}
+	second.StartSession("new")
+	tr = tree.New().WithOpSink(second.Sink())
+	if _, err := tr.Write("root", "user-2", tree.TypeUser, tree.AuthorUser, "after upgrade"); err != nil {
+		t.Fatal(err)
+	}
+	second.EndSession(nil)
+
+	result, err := queryRecord(second, RecordQuery{XPath: `//node[@type='message::user']`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matches) != 2 ||
+		result.Matches[0].Content != "after upgrade" ||
+		result.Matches[1].Content != "legacy untouched" {
+		t.Fatalf("expected both user nodes, got %+v", result.Matches)
+	}
+}
+
 // TestParseRecordQuery verifies the query-record block parsing: the block
 // body is the xpath expression, the session-tree parent parameter is
 // ignored, an empty body and any query parameter are rejected.
@@ -534,6 +596,110 @@ func TestQueryRecordReportsCorruptDocument(t *testing.T) {
 		}
 		if _, err := queryRecord(recorder, RecordQuery{XPath: `//record`}); err == nil {
 			t.Fatal("expected the corrupt document to surface as an error")
+		}
+	})
+}
+
+// TestQueryRecordLoadBudget verifies that the records document holds the
+// most recent sessions that fit the query load budget: a store whose
+// documents exceed the budget yields a bounded document instead of
+// exhausting the process's memory, and the result names the sessions the
+// budget left out. See TheoryOfRecordDocuments.
+func TestQueryRecordLoadBudget(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		content := strings.Repeat("x", 8<<10)
+		for _, name := range []string{"older", "newer"} {
+			recorder.StartSession(name)
+			tr := tree.New().WithOpSink(recorder.Sink())
+			if _, err := tr.Write("root", "model-1", tree.TypeModel, tree.AuthorModel, content); err != nil {
+				t.Fatal(err)
+			}
+			recorder.EndSession(nil)
+		}
+
+		saved := recordDocumentLoadBudget
+		recordDocumentLoadBudget = 10 << 10
+		defer func() { recordDocumentLoadBudget = saved }()
+
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//record`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Command != "newer" {
+			t.Fatalf("expected the newest record alone, got %+v", result.Matches)
+		}
+		if result.OmittedSessions != 1 {
+			t.Fatalf("expected one omitted session, got %d", result.OmittedSessions)
+		}
+	})
+}
+
+// TestQueryRecordOversizedRecordOmitted verifies that a record whose
+// document alone exceeds the load budget stays out of the document and is
+// counted as omitted: one oversized session cannot cost the query its
+// memory bound. See TheoryOfRecordDocuments.
+func TestQueryRecordOversizedRecordOmitted(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("big")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "model-1", tree.TypeModel, tree.AuthorModel,
+			strings.Repeat("x", 8<<10)); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		saved := recordDocumentLoadBudget
+		recordDocumentLoadBudget = 4 << 10
+		defer func() { recordDocumentLoadBudget = saved }()
+
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//record`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 0 {
+			t.Fatalf("a record over the budget must stay out, got %+v", result.Matches)
+		}
+		if result.OmittedSessions != 1 {
+			t.Fatalf("the oversized session must be counted as omitted, got %d", result.OmittedSessions)
+		}
+		result, err = queryRecord(recorder, RecordQuery{XPath: `count(//record)`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsValue || result.Value != "0" {
+			t.Fatalf("expected an empty document, got %+v", result)
+		}
+	})
+}
+
+// TestQueryRecordQueriesAreSerialized verifies that a query waits for the
+// recorder's query lock: several query-record blocks in one response are
+// prefetched at parse time, and serializing them keeps the memory of one
+// records document instead of one per block. See TheoryOfRecordDocuments.
+func TestQueryRecordQueriesAreSerialized(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("serial")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "user-1", tree.TypeUser, tree.AuthorUser, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		recorder.queryMu.Lock()
+		done := make(chan error, 1)
+		go func() {
+			_, err := queryRecord(recorder, RecordQuery{XPath: `//node`})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			recorder.queryMu.Unlock()
+			t.Fatalf("the query passed the held query lock: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		recorder.queryMu.Unlock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
 	})
 }

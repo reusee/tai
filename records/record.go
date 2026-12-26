@@ -191,6 +191,12 @@ type Recorder struct {
 	started   bool
 	command   string
 	startedAt time.Time
+
+	// queryMu serializes record-document queries, so several
+	// query-record blocks in one response materialize the records
+	// document one at a time instead of each at once. See
+	// TheoryOfRecordDocuments.
+	queryMu sync.Mutex
 }
 
 const schema = `
@@ -224,15 +230,71 @@ CREATE TABLE IF NOT EXISTS record_documents (
 );
 `
 
+// hasOpCountColumn reports whether record_documents carries the op_count
+// column, the mark of a store written by the current build. See
+// TheoryOfRecordDocuments.
+func hasOpCountColumn(db *sql.DB) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(record_documents)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == "op_count" {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// migrateRecordDocuments upgrades a record_documents table an earlier
+// build created: CREATE TABLE IF NOT EXISTS leaves an existing table in
+// its old shape, so the op_count column the store writes must be added,
+// or every write fails silently and the store freezes at the upgrade.
+// The column is added with a constant default, so SQLite changes the
+// schema without rewriting the stored documents — filling the column
+// with an UPDATE would rewrite every document row and turn opening the
+// database into a multi-gigabyte write. A legacy row reads zero, which
+// marks its count unknown, so the store leaves it standing instead of
+// rebuilding it. Two processes opening an old store race on the same
+// statement, so a failed attempt checks the column again before it
+// reports an error. See TheoryOfRecordDocuments.
+func migrateRecordDocuments(db *sql.DB) error {
+	ok, err := hasOpCountColumn(db)
+	if err != nil || ok {
+		return err
+	}
+	_, err = db.Exec(
+		`ALTER TABLE record_documents ADD COLUMN op_count INTEGER NOT NULL DEFAULT 0`)
+	if err == nil {
+		return nil
+	}
+	// Another process may have added the column between the check and
+	// the statement: the upgrade is done when the column exists now.
+	if ok, checkErr := hasOpCountColumn(db); checkErr == nil && ok {
+		return nil
+	}
+	return err
+}
+
 // Recorder provider: opens the session tree database and returns a
 // recorder. A nil recorder is returned when the database cannot be
 // opened (unknown path, unwritable directory, unavailable driver), so
 // callers can treat a nil recorder as "recording unavailable". The
 // database is opened even when recording is disabled so the record
-// subcommand can query sessions. Opening converts every recorded session
+// subcommand can query sessions. Opening upgrades a record_documents
+// table an earlier build created and converts every recorded session
 // whose document is missing or older than its operation stream, so the
 // document store is complete before any query reads it (see
-// TheoryOfRecordDocuments). See TheoryOfInteractionRecording.
+// TheoryOfRecordDocuments). Both run best effort: a database that
+// refuses the upgrade still serves queries and operation recording. See
+// TheoryOfInteractionRecording.
 func (Module) Recorder(
 	dbPath DBPath,
 	flagEnabled Enabled,
@@ -254,6 +316,7 @@ func (Module) Recorder(
 		db.Close()
 		return nil
 	}
+	_ = migrateRecordDocuments(db)
 	recorder := &Recorder{
 		db:          db,
 		enabled:     bool(flagEnabled),

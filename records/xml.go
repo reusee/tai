@@ -29,7 +29,24 @@ Record document theory:
   process materialized while the session still recorded is rebuilt once
   the stream grew past it — so records written before the document store
   existed join the same document with no second read path. A record whose
-  document matches its stream is never read from the stream again.
+  document matches its stream is never read from the stream again. Opening
+  the database upgrades a record_documents table an earlier build created,
+  adding the operation count column without rewriting stored documents, so
+  the upgrade stays cheap however large the store; a row that predates the
+  column carries no recorded count and keeps its standing untouched, while
+  later sessions write their documents again. A store that refuses the
+  upgrade still serves queries and operation recording.
+- The document is a bounded recent window: a query materializes record
+  documents most recent first until the record document load budget is
+  spent, and the sessions beyond it stay out of the document. No session
+  is exempt, the newest included: one oversized record must not cost the
+  query its memory bound. The count of the sessions left out travels back
+  with the document so the query result names it. The budget exists
+  because recorded sessions accumulate without limit: materializing every
+  document of a long-lived store exhausts the process's memory, and the
+  process ends with no error to show for it.
+- Queries run one at a time: several query-record blocks in one response
+  cost the memory of one document, not one per block.
 - The document is a materialized view of the operation stream, not its
   replacement: tree_ops keeps the applied history — deletes and rewrites
   included — that the transcript and the analysis pass read. A stream the
@@ -57,6 +74,12 @@ type xmlNode struct {
 	children []*xmlNode
 	parent   *xmlNode
 	order    int
+	// strBudget is the string-building budget shared by every node of the
+	// document a query evaluates: a predicate that materializes the
+	// subtree text of each candidate node charges it, and an expression
+	// that spends the budget fails with a correction message instead of
+	// exhausting the process's memory. See TheoryOfRecordXPath.
+	strBudget *stringBudget
 }
 
 func newXMLElement(name string) *xmlNode {
@@ -65,10 +88,11 @@ func newXMLElement(name string) *xmlNode {
 
 func (n *xmlNode) addAttr(name, value string) {
 	n.attrs = append(n.attrs, &xmlNode{
-		kind:   xmlAttribute,
-		name:   name,
-		text:   value,
-		parent: n,
+		kind:      xmlAttribute,
+		name:      name,
+		text:      value,
+		parent:    n,
+		strBudget: n.strBudget,
 	})
 }
 
@@ -83,20 +107,38 @@ func (n *xmlNode) attr(name string) string {
 
 func (n *xmlNode) addText(text string) {
 	n.children = append(n.children, &xmlNode{
-		kind:   xmlText,
-		text:   text,
-		parent: n,
+		kind:      xmlText,
+		text:      text,
+		parent:    n,
+		strBudget: n.strBudget,
 	})
 }
 
 func (n *xmlNode) appendChild(child *xmlNode) {
 	child.parent = n
+	child.setBudget(n.strBudget)
 	n.children = append(n.children, child)
+}
+
+// setBudget stamps a node and every node beneath it with the shared
+// string-building budget of the document they join. A document is
+// assembled from parsed records before the budget exists, so the stamp
+// walks each record's subtree once. See TheoryOfRecordXPath.
+func (n *xmlNode) setBudget(b *stringBudget) {
+	n.strBudget = b
+	for _, a := range n.attrs {
+		a.strBudget = b
+	}
+	for _, c := range n.children {
+		c.setBudget(b)
+	}
 }
 
 // stringValue returns the XPath string value of the node: the text of a
 // text or attribute node, and the concatenation of all descendant text for
-// an element or the document node. See TheoryOfRecordXPath.
+// an element or the document node. The concatenation charges the node's
+// string budget, because a predicate that reads it once per candidate node
+// multiplies the document text. See TheoryOfRecordXPath.
 func (n *xmlNode) stringValue() string {
 	if n.kind == xmlText || n.kind == xmlAttribute {
 		return n.text
@@ -113,7 +155,11 @@ func (n *xmlNode) stringValue() string {
 		}
 	}
 	walk(n)
-	return b.String()
+	s := b.String()
+	if n.strBudget != nil {
+		n.strBudget.used += int64(len(s))
+	}
+	return s
 }
 
 // assignDocumentOrder stamps every node with its document order position:
@@ -502,11 +548,14 @@ func writeRecordDocument(recorder *Recorder, sessionID int64) error {
 }
 
 // ensureRecordDocuments converts every recorded session whose document is
-// missing or older than its operation stream, so records written before the
-// document store existed join the document the query reads, and a document
-// another process materialized while its session still recorded is rebuilt
-// once the stream grew past it. The conversion is best effort, like
-// recording itself. See TheoryOfRecordDocuments.
+// missing or older than its operation stream, so records written before
+// the document store existed join the document the query reads, and a
+// document another process materialized while its session still recorded
+// is rebuilt once the stream grew past it. A legacy row carries no
+// recorded operation count (zero, written before the column existed), so
+// it keeps its standing: rebuilding every legacy document would rewrite
+// the whole store on open. The conversion is best effort, like recording
+// itself. See TheoryOfRecordDocuments.
 func ensureRecordDocuments(recorder *Recorder) {
 	if recorder == nil || recorder.db == nil {
 		return
@@ -515,7 +564,8 @@ func ensureRecordDocuments(recorder *Recorder) {
 SELECT s.id FROM sessions s
 LEFT JOIN record_documents d ON d.record_id = s.id
 WHERE d.record_id IS NULL
-   OR d.op_count != (SELECT COUNT(*) FROM tree_ops o WHERE o.session_id = s.id)
+   OR (d.op_count != 0
+       AND d.op_count != (SELECT COUNT(*) FROM tree_ops o WHERE o.session_id = s.id))
 ORDER BY s.id`)
 	if err != nil {
 		return
@@ -539,36 +589,73 @@ ORDER BY s.id`)
 	}
 }
 
+// recordDocumentLoadBudget bounds the record document bytes one query
+// materializes, so the records document cannot exhaust the process's
+// memory: the document holds the most recent sessions that fit, and the
+// query result names the sessions the budget left out. The parsed
+// document tree and the strings its evaluation builds cost several times
+// the document text, so the bound stays small. See
+// TheoryOfRecordDocuments.
+var recordDocumentLoadBudget int64 = 16 << 20
+
 // loadRecordsDocument assembles the conceptual records document: the
-// <records> root element holding every stored <record> child, most recent
-// record first, stamped with document order. A stored document the query
-// cannot parse is an error naming the record, so a corrupt row never hides
-// itself by silently dropping out of the result. See TheoryOfRecordDocuments.
-func loadRecordsDocument(recorder *Recorder) (*xmlNode, error) {
+// <records> root element holding stored <record> children, most recent
+// record first, stamped with document order. The load stops at the record
+// document load budget, so one query materializes a bounded recent window
+// instead of every recorded session; the count of the sessions left out
+// travels back with the document for the query result to name. No session
+// is exempt: an oversized record stays out too, so one session cannot
+// cost the query its memory bound. A stored document the query cannot
+// parse is an error naming the record, so a corrupt row never hides itself
+// by silently dropping out of the result. See TheoryOfRecordDocuments.
+func loadRecordsDocument(recorder *Recorder) (*xmlNode, int, error) {
+	var total int
+	if err := recorder.db.QueryRow(
+		`SELECT COUNT(*) FROM record_documents`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
 	rows, err := recorder.db.Query(
 		`SELECT record_id, document FROM record_documents ORDER BY record_id DESC`)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	doc := &xmlNode{kind: xmlDocument}
 	root := newXMLElement("records")
 	doc.appendChild(root)
+	var loaded int64
+	records := 0
 	for rows.Next() {
 		var recordID int64
 		var text string
 		if err := rows.Scan(&recordID, &text); err != nil {
-			return nil, err
+			return nil, 0, err
+		}
+		// A record the remaining budget does not cover stays out, the
+		// newest included: one oversized session must not cost the query
+		// its memory bound. The omitted count reports it. See
+		// TheoryOfRecordDocuments.
+		if loaded+int64(len(text)) > recordDocumentLoadBudget {
+			break
 		}
 		parsed, err := parseXMLDocument(text)
 		if err != nil {
-			return nil, fmt.Errorf("record %d document: %v", recordID, err)
+			return nil, 0, fmt.Errorf("record %d document: %v", recordID, err)
 		}
 		root.appendChild(parsed.children[0])
+		loaded += int64(len(text))
+		records++
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	assignDocumentOrder(doc)
-	return doc, nil
+	// The count and the scan are separate statements: a recorder that
+	// inserts a record between them makes the loaded count outrun the
+	// earlier total, so the omitted count never goes below zero.
+	omitted := total - records
+	if omitted < 0 {
+		omitted = 0
+	}
+	return doc, omitted, nil
 }
