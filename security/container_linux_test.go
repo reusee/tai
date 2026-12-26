@@ -181,20 +181,6 @@ func TestSetupContainerFilesystemAbortsBeforeRootReadOnlyWhenCwdReadOnly(t *test
 	}
 }
 
-func TestParseMountPoints(t *testing.T) {
-	mounts, err := parseMountPoints()
-	if err != nil {
-		t.Fatalf("parseMountPoints failed: %v", err)
-	}
-	if len(mounts) == 0 {
-		t.Fatal("expected at least one mount point")
-	}
-	foundRoot := slices.Contains(mounts, "/")
-	if !foundRoot {
-		t.Fatal("expected / in mount points")
-	}
-}
-
 func TestSetNoNewPrivsDoesNotPanic(t *testing.T) {
 	// setNoNewPrivs should not panic or cause any error.
 	// It is a best-effort operation that may silently fail.
@@ -649,6 +635,57 @@ func TestSetupContainerFilesystemReentersWorkingDirectory(t *testing.T) {
 	}
 	if rootReadOnlyAt < 0 || chdirAt > rootReadOnlyAt {
 		t.Fatalf("working directory re-entered at call %d, after the root turned read-only at call %d", chdirAt, rootReadOnlyAt)
+	}
+}
+
+// TestHardenSubmountEntriesSkipsReadOnly checks that already read-only
+// mounts do not cause another remount: repeating the syscall can block
+// startup on systems with many read-only submounts. Writable mounts outside
+// the kept set are still hardened. See TheoryOfContainerIsolation.
+func TestHardenSubmountEntriesSkipsReadOnly(t *testing.T) {
+	entries := []mountEntry{
+		{id: 1, mountPoint: "/", readOnly: false},
+		{id: 2, mountPoint: "/already-read-only", readOnly: true},
+		{id: 3, mountPoint: "/harden-me", readOnly: false},
+		{id: 4, mountPoint: "/home/u/proj", readOnly: false},
+	}
+	var targets []string
+	prev := mountSyscall
+	mountSyscall = func(_, target, _ string, _ uintptr, _ string) error {
+		targets = append(targets, target)
+		return nil
+	}
+	defer func() { mountSyscall = prev }()
+
+	hardenSubmountEntries(entries, []string{"/home/u/proj"})
+
+	if len(targets) != 1 || targets[0] != "/harden-me" {
+		t.Fatalf("remounted targets %v, want only /harden-me", targets)
+	}
+}
+
+// TestHardenSubmountEntriesSkipsAutofs checks that remounting an autofs
+// mount is skipped: such a remount can wait indefinitely for the automount
+// daemon before the TUI starts. Ordinary writable mounts are still hardened.
+// See TheoryOfContainerIsolation.
+func TestHardenSubmountEntriesSkipsAutofs(t *testing.T) {
+	entries := []mountEntry{
+		{id: 1, mountPoint: "/", readOnly: false},
+		{id: 2, mountPoint: "/mnt/3T", readOnly: false, fsType: "autofs"},
+		{id: 3, mountPoint: "/harden-me", readOnly: false, fsType: "ext4"},
+	}
+	var targets []string
+	prev := mountSyscall
+	mountSyscall = func(_, target, _ string, _ uintptr, _ string) error {
+		targets = append(targets, target)
+		return nil
+	}
+	defer func() { mountSyscall = prev }()
+
+	hardenSubmountEntries(entries, nil)
+
+	if len(targets) != 1 || targets[0] != "/harden-me" {
+		t.Fatalf("remounted targets %v, want only /harden-me", targets)
 	}
 }
 

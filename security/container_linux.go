@@ -94,15 +94,22 @@ therefore issues bind then MS_REMOUNT|MS_BIND and returns its error, never
 swallowing it, so the setup reports the fault instead of leaving a
 directory silently read-only.
 
-The pre-existing submounts are remounted read-only too, except the kernel
-filesystems (/dev, /proc, /sys), the writable set, and the tmpfs mount
-points, which stay writable whether a fresh mount replaces them or the
-mount is skipped. A remount the namespace cannot apply — the mount point
+The pre-existing submounts are remounted read-only too, except already
+read-only mounts, the kernel filesystems (/dev, /proc, /sys), the writable
+set, and the tmpfs mount points, which stay writable whether a fresh mount
+replaces them or the mount is skipped. A remount the namespace cannot apply — the mount point
 resolving to another mount, or a locked flag — is a warning-free skip: the
 read-only root already bounds that mount, so the failure cannot open it.
 This hardening runs before the fresh tmpfs mounts, because it enumerates the
 namespace's mounts: a tmpfs mounted first would be seen as a pre-existing
 submount and lose the writability it was created for.
+
+Autofs mounts are an additional exception. Remounting an autofs mount can
+wait indefinitely for the automount daemon, reported by the kernel as
+autofs_wait, before the TUI starts. The hardening pass therefore leaves
+autofs mounts untouched. When the mount layer completes, the Landlock
+ruleset still confines writes to those mounts, so skipping the remount does
+not widen the write policy.
 
 /tmp and /dev/shm are fresh tmpfs mounts rather than bind mounts: their host
 content is machine state no review can use, and a tmpfs keeps them writable
@@ -372,18 +379,29 @@ func mountWritableBind(dir string) error {
 }
 
 // hardenSubmounts extends the read-only root over the pre-existing submounts:
-// each mount point outside the writable set and outside the kernel
-// filesystems is remounted read-only the same way the root was. A remount the
-// namespace does not own fails, and the read-only root already bounds that
-// mount, so the failure is a skip rather than a setup error. See
-// TheoryOfContainerIsolation.
+// each writable mount point outside the writable set and outside the kernel
+// filesystems is remounted read-only the same way the root was, except autofs
+// mounts, whose remount can block startup on autofs_wait. Already read-only
+// mounts need no syscall. A remount the namespace cannot apply — the mount point
+// resolving to another mount, or a locked flag — is a warning-free skip: the
+// read-only root already bounds that mount, so the failure is a skip rather than a setup error. See TheoryOfContainerIsolation.
 func hardenSubmounts(writable []string) {
-	mounts, err := parseMountPoints()
+	entries, err := parseMountEntries()
 	if err != nil {
 		return
 	}
-	for _, mountPoint := range mounts {
-		if mountPoint == "/" || keptWritable(mountPoint, writable) {
+	hardenSubmountEntries(entries, writable)
+}
+
+// hardenSubmountEntries applies hardening to a parsed mount table. Autofs
+// mounts are skipped because their remount can wait indefinitely for the
+// automount daemon; the completed Landlock ruleset still confines their
+// writes. The entries parameter keeps the read-only skip testable without
+// host mounts.
+func hardenSubmountEntries(entries []mountEntry, writable []string) {
+	for _, entry := range entries {
+		mountPoint := entry.mountPoint
+		if entry.readOnly || entry.fsType == "autofs" || mountPoint == "/" || keptWritable(mountPoint, writable) {
 			continue
 		}
 		_ = mountSyscall("", mountPoint, "",
@@ -495,19 +513,21 @@ func setNoNewPrivs() {
 
 // mountEntry is one line of /proc/self/mountinfo reduced to the fields the
 // writable-mount check needs: the mount ID orders stacked mounts, the mount
-// point names the directory, and the options say whether the mount is
-// read-only. See TheoryOfContainerIsolation.
+// point names the directory, the options say whether the mount is
+// read-only, and the filesystem type identifies autofs mounts whose remount
+// can block startup. See TheoryOfContainerIsolation.
 type mountEntry struct {
 	id         int
 	mountPoint string
 	readOnly   bool
+	fsType     string
 }
 
 // parseMountEntries reads the mounts of the current mount namespace. The
 // kernel writes one mount per line of /proc/self/mountinfo: the mount ID is
-// the first field, the mount point the fifth, and the per-mount options the
-// sixth, where "ro" marks a read-only mount.
-// See TheoryOfContainerIsolation.
+// the first field, the mount point the fifth, the per-mount options the
+// sixth, where "ro" marks a read-only mount, and the filesystem type follows
+// the "-" separator. See TheoryOfContainerIsolation.
 func parseMountEntries() ([]mountEntry, error) {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
@@ -523,25 +543,18 @@ func parseMountEntries() ([]mountEntry, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, mountEntry{
+		entry := mountEntry{
 			id:         id,
 			mountPoint: unescapeMountPath(fields[4]),
 			readOnly:   slices.Contains(strings.Split(fields[5], ","), "ro"),
-		})
-	}
-	return out, nil
-}
-
-// parseMountPoints returns the mount points of the current mount namespace,
-// read from /proc/self/mountinfo. See TheoryOfContainerIsolation.
-func parseMountPoints() ([]string, error) {
-	entries, err := parseMountEntries()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		out = append(out, entry.mountPoint)
+		}
+		for i := 6; i < len(fields); i++ {
+			if fields[i] == "-" && i+1 < len(fields) {
+				entry.fsType = fields[i+1]
+				break
+			}
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }
