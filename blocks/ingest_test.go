@@ -150,6 +150,71 @@ func TestParseIngestBody(t *testing.T) {
 	}
 }
 
+func TestParseIngestBodyArxiv(t *testing.T) {
+	body := `<arxiv-search terms-0-term="graph neural networks" terms-0-field="all" terms-1-operator="AND" terms-1-term="Hawking, Stephen" terms-1-field="author" classification-computer_science="y" classification-physics_archives="quant-ph" classification-include_cross_list="exclude" date-filter_by="date_range" date-from_date="2024-01" date-to_date="2025" date-date_type="submitted_date" abstracts="show" size="100" include_older_versions="y" order="-submitted_date" />` + "\n" +
+		`<arxiv-paper url="https://arxiv.org/html/2612.41457v1" />`
+	got, err := parseIngestBody(body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(got))
+	}
+	search := got[0]
+	if search.Type != "arxiv-search" {
+		t.Fatalf("unexpected search request: %+v", search)
+	}
+	for _, want := range []string{
+		"advanced=1",
+		"terms-0-term=graph+neural+networks",
+		"terms-1-term=Hawking%2C+Stephen",
+		"classification-computer_science=y",
+		"classification-physics=y",
+		"classification-physics_archives=quant-ph",
+		"date-from_date=2024-01",
+		"size=100",
+		"include_older_versions=y",
+		"order=-submitted_date",
+	} {
+		if !strings.Contains(search.Addr, want) {
+			t.Fatalf("search URL %q does not contain %q", search.Addr, want)
+		}
+	}
+	// Defaults: a bare tag gets advanced=1, size=50, and the default
+	// order, and adds no physics classification.
+	bare, err := parseIngestBody(`<arxiv-search />`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(bare) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(bare))
+	}
+	if bare[0].Addr != "https://arxiv.org/search/advanced?advanced=1&order=-announced_date_first&size=50" {
+		t.Fatalf("unexpected default search URL: %q", bare[0].Addr)
+	}
+	paper := got[1]
+	if paper.Type != "arxiv-paper" || paper.Addr != "https://arxiv.org/html/2612.41457v1" {
+		t.Fatalf("unexpected paper request: %+v", paper)
+	}
+	if _, err := parseIngestBody(`<arxiv-paper />`); err == nil {
+		t.Fatal("expected missing url error")
+	}
+	if _, err := parseIngestBody(`<arxiv-paper url="https://example.com/html/2612.41457v1" />`); err == nil {
+		t.Fatal("expected non-arxiv url error")
+	}
+	for _, want := range []string{"<arxiv-search", "<arxiv-paper", "terms-0-operator", "terms-1-operator", "classification-physics_archives", "quant-ph"} {
+		if !strings.Contains(IngestBlockSystemPrompt, want) {
+			t.Fatalf("ingest prompt does not contain %q", want)
+		}
+	}
+}
+
+func TestIngestBlockPromptOmitsLSPTag(t *testing.T) {
+	if strings.Contains(IngestBlockSystemPrompt, "lsp") {
+		t.Fatal("base ingest prompt must leave lsp documentation to the optional LSP section")
+	}
+}
+
 func TestReadContextFile(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
@@ -550,6 +615,47 @@ func TestFetchIngestRequestsFetch(t *testing.T) {
 	}
 	if !strings.Contains(string(text), responseBody) {
 		t.Fatalf("expected text to contain %q, got %q", responseBody, text)
+	}
+}
+
+func TestFetchIngestRequestsArxiv(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/search/") {
+			w.Write([]byte("arxiv search results"))
+			return
+		}
+		w.Write([]byte("arxiv paper html"))
+	}))
+	defer server.Close()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	requests := []IngestRequest{
+		{Type: "arxiv-search", Addr: server.URL + "/search/advanced"},
+		{Type: "arxiv-paper", Addr: server.URL + "/html/2612.41457v1"},
+	}
+	parts := fetchIngestRequests(context.Background(), root, nets.HTTPClient{&http.Client{}}, nil, requests)
+	if len(parts) != 2 {
+		t.Fatalf("expected 2 parts, got %d", len(parts))
+	}
+	checks := [][]string{
+		{`<context type="arxiv-search"`, "arxiv search results"},
+		{`<context type="arxiv-paper"`, "arxiv paper html"},
+	}
+	for i, wants := range checks {
+		text, ok := parts[i].(generators.Text)
+		if !ok {
+			t.Fatalf("expected Text part, got %T", parts[i])
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(text), want) {
+				t.Fatalf("part %d does not contain %q: %q", i, want, text)
+			}
+		}
 	}
 }
 

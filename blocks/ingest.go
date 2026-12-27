@@ -97,11 +97,23 @@ Use the "ingest" kind to request additional context needed to complete the task.
 - ` + "`<file path=\"...\" />`" + `: Read a local file at the given path. The path should be relative to the project root or absolute.
 - ` + "`<fetch addr=\"...\" user-agent=\"...\" referer=\"...\" cookie=\"...\" />`" + `: Fetch content from a network address (HTTP GET). The addr should be a valid URL. The user-agent, referer, and cookie attributes are optional and set the corresponding HTTP headers on the request.
 - ` + "`<glob pattern=\"...\" />`" + `: List files matching a glob pattern. The pattern should be relative to the project root or absolute. Returns matching file paths without reading their contents.
+- ` + "`<arxiv-search ... />`" + `: Search arXiv papers through the advanced-search interface at https://arxiv.org/search/advanced. See the parameter list below.
+- ` + "`<arxiv-paper url=\"...\" />`" + `: Fetch an arXiv paper's HTML content from https://arxiv.org/html/<paper-id>.
+
+**arXiv Search Parameters:**
+- The tag attributes become GET query parameters on https://arxiv.org/search/advanced. The advanced=1 parameter is always added; size defaults to 50 and order defaults to -announced_date_first.
+- Search terms: terms-0-term and terms-0-field define the first term; an optional terms-0-operator (default AND) may accompany it. For each additional term N=1,2,..., provide terms-N-operator, terms-N-term, and terms-N-field. Operators: AND, OR, NOT. Fields: title, author, abstract, comments, journal_ref, acm_class, msc_class, report_num, paper_id, cross_list_category, doi, orcid, author_id, all.
+- Subjects: set classification-computer_science, classification-economics, classification-eess, classification-mathematics, classification-physics, classification-q_biology, classification-q_finance, or classification-statistics to y. Their meanings are Computer Science (cs), Economics (econ), Electrical Engineering and Systems Science (eess), Mathematics (math), Physics, Quantitative Biology (q-bio), Quantitative Finance (q-fin), and Statistics (stat).
+- Physics archives: classification-physics_archives accepts all, astro-ph, cond-mat, gr-qc, hep-ex, hep-lat, hep-ph, hep-th, math-ph, nlin, nucl-ex, nucl-th, physics, or quant-ph. A non-all archive also includes the Physics subject.
+- Cross-lists: classification-include_cross_list accepts include or exclude.
+- Dates: date-filter_by accepts all_dates, past_12, specific_year, or date_range. Use date-year=YYYY for specific_year. Use date-from_date and date-to_date with YYYY, YYYY-MM, or YYYY-MM-DD for date_range. date-date_type accepts submitted_date, submitted_date_first, or announced_date_first.
+- Results: abstracts accepts show or hide; size accepts 25, 50, 100, or 200; include_older_versions=y includes older versions; order=-announced_date_first is the advanced form's default order.
+- Paper HTML: arxiv-paper requires url="https://arxiv.org/html/<paper-id>". The URL must use HTTPS, host arxiv.org, and a path below /html/; query strings and fragments are not allowed.
 
 **Rules:**
 - Prefer ingest blocks over shell blocks for reading files and source code: the ingest block is the intended reader, so a file read, a source read, and a file discovery belong here. A shell reader such as cat, head, tail, sed, awk, or grep prints raw text one round later and is not a substitute. Reserve shell blocks for commands whose output only the command can produce, such as tests and builds.
 - The order of XML tags determines the order of context parts in the response.
-- Batch requests: put every file, fetch, and glob request you need into a single ingest block — multiple tags, one per line. All tags in one block are fetched together in one round, so plan the complete request list before emitting instead of spreading requests across rounds.
+- Batch requests: put every file, fetch, and glob request you need into a single ingest block — multiple tags, one per line. Also batch arxiv-search and arxiv-paper requests with them. All tags in one block are fetched together in one round, so plan the complete request list before emitting instead of spreading requests across rounds.
 - This block is strictly read-only. It must not produce any side effects.
 - After the last ingest block's closing line, emit the summary block IMMEDIATELY, then end the response and wait for the system to provide the requested context.
 - The ingest block is NOT a completion signal. MUST still emit a summary block in the same round, after the ingest block. Every round must end with a summary block.
@@ -112,6 +124,8 @@ Use the "ingest" kind to request additional context needed to complete the task.
 - To read a file: emit an ingest block whose body contains <file path="..." />.
 - To fetch a web page with custom headers: emit an ingest block whose body contains <fetch addr="..." user-agent="..." referer="..." cookie="..." />.
 - To discover files: emit an ingest block whose body contains <glob pattern="..." />.
+- To search arXiv with two terms: emit <arxiv-search terms-0-term="graph neural networks" terms-0-field="all" terms-1-operator="AND" terms-1-term="Hawking, Stephen" terms-1-field="author" classification-computer_science="y" />.
+- To fetch paper HTML: emit <arxiv-paper url="https://arxiv.org/html/2612.41457v1" />.
 `
 
 // IngestRequest represents a single context request parsed from the block body.
@@ -227,6 +241,14 @@ func parseIngestBody(body string) ([]IngestRequest, error) {
 				return nil, fmt.Errorf("glob tag missing pattern attribute")
 			}
 			requests = append(requests, IngestRequest{Type: "glob", Pattern: pattern})
+		case "arxiv-search":
+			requests = append(requests, parseArxivSearchRequest(start))
+		case "arxiv-paper":
+			paperReq, err := parseArxivPaperRequest(start)
+			if err != nil {
+				return nil, err
+			}
+			requests = append(requests, paperReq)
 		case "lsp":
 			var method, path, symbol, query, lineStr, colStr string
 			for _, attr := range start.Attr {
@@ -292,13 +314,13 @@ func fetchIngestRequests(ctx context.Context, root *os.Root, httpClient nets.HTT
 				continue
 			}
 			parts = append(parts, generators.Text(fmt.Sprintf("<context type=\"file\" path=%q>\n%s\n</context>\n\n", req.Path, content)))
-		case "fetch":
+		case "fetch", "arxiv-search", "arxiv-paper":
 			content, err := fetchURL(ctx, httpClient, req)
 			if err != nil {
-				parts = append(parts, generators.Text(fmt.Sprintf("<context type=\"fetch\" addr=%q>\n[error: %v]\n</context>\n\n", req.Addr, err)))
+				parts = append(parts, generators.Text(fmt.Sprintf("<context type=%q addr=%q>\n[error: %v]\n</context>\n\n", req.Type, req.Addr, err)))
 				continue
 			}
-			parts = append(parts, generators.Text(fmt.Sprintf("<context type=\"fetch\" addr=%q>\n%s\n</context>\n\n", req.Addr, content)))
+			parts = append(parts, generators.Text(fmt.Sprintf("<context type=%q addr=%q>\n%s\n</context>\n\n", req.Type, req.Addr, content)))
 		case "glob":
 			matches, err := globFiles(root, req.Pattern)
 			if err != nil {

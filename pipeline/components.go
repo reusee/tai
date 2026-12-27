@@ -239,7 +239,7 @@ type CodesComponents struct {
 // of the prompt; an emitted lsp tag then returns an explicit
 // unavailability error part instead of being silently ignored. The
 // caller's RunOptions must carry the filesystem root and the HTTP client
-// the component's file and fetch tags need. See
+// the component's file, fetch, and arXiv tags need. See
 // TheoryOfCodesComponents, blocks.TheoryOfIngestBlocks,
 // cmd/tai.TheoryOfAIComponents, and components.TheoryOfReadOnlyPrefetch.
 func NewIngestComponent(lspHandler blocks.LSPHandler) components.Component {
@@ -270,7 +270,7 @@ func NewIngestComponent(lspHandler blocks.LSPHandler) components.Component {
 			// Parts delivery: returning the parts through
 			// ProcessResult.Parts lets ProcessComponents collect them
 			// into ComponentOutput.Parts, so the block-result nodes
-			// carry the fetched content, and lets the generation loop
+			// carry the same parts, and lets the generation loop
 			// append them as user content exactly once — setting State
 			// here as well would append the parts twice. See
 			// TheoryOfSessionTree.
