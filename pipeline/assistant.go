@@ -20,7 +20,10 @@ second, assistant model, so a small main model can borrow world knowledge it
 lacks. Each block is one independent request, not a conversation: the body
 goes to the assistant as the user prompt of a fresh single-message state
 with no system prompt, and the response's text parts — thoughts excluded —
-return as user content for the next generation. The body is capped at a
+return as user content for the next generation. The assistant model sees
+only the body, not the session's conversation, files, or other blocks, so
+the body is self-contained: it carries the question and the context the
+answer depends on. The body is capped at a
 small rune limit because the assistant model is typically expensive; an
 empty body, an over-limit body, and a failed request are fed back as text
 parts, so the model corrects the block without a failed round. The
@@ -37,18 +40,20 @@ components.TheoryOfReadOnlyPrefetch.
 const maxAssistantRequestRunes = 1024
 
 // AssistantBlockSystemPrompt teaches the assistant block kind: the block
-// body is one one-shot request to the assistant model, the response
-// arrives in the next round without thinking content, and the
-// summary-first stop discipline every stop-and-wait kind follows. See
-// TheoryOfAssistantBlocks and blocks.TheoryOfSummaryBlocks.
+// body is one self-contained one-shot request to the assistant model,
+// which sees no other context, the response arrives in the next round
+// without thinking content, and the summary-first stop discipline every
+// stop-and-wait kind follows. See TheoryOfAssistantBlocks and
+// blocks.TheoryOfSummaryBlocks.
 const AssistantBlockSystemPrompt = `
 Assistant Block Kind:
 
 Use the "assistant" kind to ask a one-shot question to the assistant model. The assistant model is a second model that complements the session's model with world knowledge the model may lack; use it whenever the task needs a fact, a definition, or background knowledge the model is unsure about. The block body is the request; the opening header carries no query parameter.
 
 **Semantics:**
-- Each block is one independent request, not a conversation: the body is sent as the user prompt of a single-message state with no system prompt, and nothing carries over between blocks.
-- The body is limited to 1024 runes, because the assistant model is typically expensive. State the question concisely and include only the context the assistant needs to answer.
+- Each block is one independent request, not a conversation: the body is sent as the user prompt of a single-message state with no system prompt. The assistant model sees only the block body: it has no access to this conversation, the system prompt, the files, the session tree, or any other block.
+- Write a self-contained body: state the question and include every fact, definition, constraint, code excerpt, and error message the answer depends on. Copy into the body any material from the session that the answer relies on.
+- The body is limited to 1024 runes, because the assistant model is typically expensive. Spend the budget on the question and the context the answer depends on; when the needed context exceeds the budget, condense it to the essentials or ask a narrower question.
 - The response's text — without the assistant's thinking content — arrives as user content at the start of the NEXT round.
 - An empty body, an over-limit body, or a failed request is fed back as a text part in the next round; correct the block and emit it again.
 

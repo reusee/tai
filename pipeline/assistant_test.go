@@ -166,3 +166,20 @@ func TestAssistantComponentGating(t *testing.T) {
 		t.Fatal("an unset assistant model must keep the assistant prompt out of the system prompt")
 	}
 }
+
+// TestAssistantPromptSelfContained verifies the prompt's central rule:
+// the assistant model sees only the block body, so the body must carry
+// the context the answer depends on. See TheoryOfAssistantBlocks.
+func TestAssistantPromptSelfContained(t *testing.T) {
+	prompt := AssistantBlockSystemPrompt
+	for _, want := range []string{
+		"sees only the block body",
+		"has no access to this conversation",
+		"self-contained body",
+		"the answer depends on",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("AssistantBlockSystemPrompt must include %q", want)
+		}
+	}
+}
