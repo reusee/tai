@@ -15,14 +15,21 @@ import (
 )
 
 const TheoryOfAIComponents = `
-The ai command uses the Component mechanism for shell, ingest, and memory
-blocks. Shell and ingest components are processed in the generation loop,
+The ai command uses the Component mechanism for shell, ingest, assistant,
+and memory blocks. Shell and ingest components are processed in the generation loop,
 while memory blocks are processed after the loop by
 memories.UpdateMemoryFromBlock. The memory component's prompt includes the
 dynamic user profile text, read at Component construction time (provider
 resolution) rather than at prompt assembly time. BlockFormatSystemPrompt is a
 prompt-only Component that teaches the model the boundary-delimited block
 format used by memory blocks.
+
+The assistant component is conditional: it joins the set only when an
+assistant model is configured (flags.AssistantModel), letting the model ask
+one-shot questions to a second model that compensates the world knowledge
+the main model lacks; an unset model leaves the kind and its prompt out of
+the session entirely. The request semantics are
+pipeline.TheoryOfAssistantBlocks's.
 
 The memory component carries a Process function that produces no parts and
 no state: its only effect is the ComponentOutput the loop records, which
@@ -71,6 +78,8 @@ func (Module) AIComponents(
 	modelFamily generators.ModelFamily,
 	noMemory NoMemory,
 	lspHandler blocks.LSPHandler,
+	assistantModel flags.AssistantModel,
+	getAssistantGenerator pipeline.GetAssistantGenerator,
 	taiDir pathutil.TaiDir,
 ) (ret AIComponents) {
 	var comps components.ComponentSet
@@ -98,6 +107,16 @@ func (Module) AIComponents(
 	// documentation when one resolves. See TheoryOfAIComponents and
 	// blocks.TheoryOfIngestBlocks.
 	comps = append(comps, pipeline.NewIngestComponent(lspHandler))
+
+	// Assistant component: the model asks one-shot questions to the
+	// configured assistant model and the response text — thoughts
+	// excluded — arrives as user content for the next round. Present only
+	// when an assistant model is configured; an unset model leaves the
+	// kind and its prompt out of the session entirely. See
+	// pipeline.TheoryOfAssistantBlocks and TheoryOfAIComponents.
+	if assistantModel != "" {
+		comps = append(comps, pipeline.NewAssistantComponent(getAssistantGenerator))
+	}
 
 	// Self-prompt component: the model edits the directive map at
 	// .tai/self-prompt, the directives it maintains for future sessions.

@@ -15,6 +15,11 @@ model_name?: string
   decision_model_name?: string
   // decision_model is an alias for decision_model_name.
   decision_model?: string
+// assistant_model_name specifies the model that answers assistant
+  // block requests in the ai command; empty disables the kind.
+  assistant_model_name?: string
+  // assistant_model is an alias for assistant_model_name.
+  assistant_model?: string
 }
 
 model_name?: string
@@ -35,6 +40,12 @@ decision_model?: string
 // decision_model_name is an alias for decision_model.
 decision_model_name?: string
 
+// assistant_model specifies the model that answers assistant block
+// requests: one-shot questions that complement the session model's world
+// knowledge. Empty disables the assistant block kind.
+assistant_model?: string
+// assistant_model_name is an alias for assistant_model.
+assistant_model_name?: string
 // max_init_tokens limits the initial input token budget.
 max_init_tokens?: int
 

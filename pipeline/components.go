@@ -24,7 +24,7 @@ the ai command's AIComponents).
 
 The pipeline reuses components.CommonComponents for the shell and continue
 component kinds: it prepends its codes-specific components (change, go-test,
-go-src, ingest, query-record, response) and appends the common shell and
+go-src, ingest, query-record, assistant, response) and appends the common shell and
 continue components, the self-prompt kind component, the disabled-blocks
 notice (conditional), summary, read-only files (prompt-only), skeleton files
 (prompt-only), hidden packages (prompt-only, conditional), and extra system
@@ -98,7 +98,16 @@ go-src and ingest, so it also declares a per-block Compute; the document
 shape, the XPath subset, and the result rendering are
 records.TheoryOfRecordQuery's.
 
-Parse-time prefetch: the go-src, ingest, and query-record components declare
+The assistant component is the conditional one: it joins the set only when
+an assistant model is configured (flags.AssistantModel), because an unset
+model would teach a kind the loop cannot run. A configured model lets the
+session's model ask one-shot questions to a second model that compensates
+the world knowledge a small main model lacks; the response text, thoughts
+excluded, returns as user content. The one-shot request semantics are
+TheoryOfAssistantBlocks's and are not repeated here.
+
+Parse-time prefetch: the go-src, ingest, query-record, and assistant
+components declare
 side-effect-free per-block Compute functions, so the generation loop starts
 each block's resolution, fetch, or query in a background goroutine as soon as
 the block is parsed during streaming, overlapping the remainder of the
@@ -302,6 +311,8 @@ func (Module) CodesComponents(
 	hiddenPatterns gotools.HiddenPatterns,
 	lspHandler blocks.LSPHandler,
 	queryRecord records.QueryRecord,
+	assistantModel flags.AssistantModel,
+	getAssistantGenerator GetAssistantGenerator,
 	taiDir pathutil.TaiDir,
 ) CodesComponents {
 	// The Go-specific extra prompts apply only to Go sessions. The codes
@@ -425,6 +436,19 @@ func (Module) CodesComponents(
 	// the result rendering are records.TheoryOfRecordQuery's. See
 	// TheoryOfCodesComponents and components.TheoryOfReadOnlyPrefetch.
 	comps = append(comps, NewQueryRecordComponent(queryRecord))
+
+	// Assistant component: the model asks one-shot questions to the
+	// configured assistant model — a second model that compensates the
+	// world knowledge a small main model lacks — and the response text,
+	// thoughts excluded, arrives as user content for the next round.
+	// Present only when an assistant model is configured: an unset model
+	// leaves the kind, its prompt section, and its processing out of the
+	// session entirely. Read-only context fetching like query-record, so
+	// the generation loop prefetches the request at parse time. See
+	// TheoryOfAssistantBlocks and components.TheoryOfReadOnlyPrefetch.
+	if assistantModel != "" {
+		comps = append(comps, NewAssistantComponent(getAssistantGenerator))
+	}
 
 	// Named response nodes: the model names the node via parent/name
 	// header parameters and the component writes it; declaring the kind

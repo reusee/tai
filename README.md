@@ -91,6 +91,7 @@ The fixed-prompt words take no argument and may be combined with `chat` in any o
 | `-fast-model <name>` | Model used as the handoff fallback and for lightweight tasks |
 | `-handoff-model <name>` | Model used for handoff. Falls back to the fast model, then the default model |
 | `-decision-model <name>` | Model that judges the session task: whether it is a programming task and whether it is read-only |
+| `-assistant-model <name>` | Model that answers one-shot assistant block requests, complementing the main model's world knowledge; empty disables the assistant block kind |
 | `-review-model <name>` | Model that a goal review loop runs on. Repeat the flag to list several; they run in rotation |
 | `-effort <level>` | Reasoning effort level, for example `low`, `medium`, `high` |
 | `-temperature <float>` | Generation temperature, for example `0.0` to `2.0` |
@@ -292,6 +293,7 @@ match_patterns: ["internal/.*\\.go"]
 record: true
 confidential_mode: false
 review_models: ["gemini-pro"]
+assistant_model: "gemini-flash"
 proxy_addr: "socks5://127.0.0.1:1080"
 
 go: {
