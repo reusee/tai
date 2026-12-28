@@ -247,6 +247,78 @@ func TestRunGoalLoopFailureAddsNoGoalNode(t *testing.T) {
 	}
 }
 
+// TestRunGoalLoopNotesHangUnderLoopNode verifies that a note about one
+// loop's outcome — a loop that applied no change blocks without emitting a
+// done block, left blocks unprocessed, or produced uncorrected malformed
+// blocks — is a loop-note structure node under the loop's node, not a goal
+// node under the tree root: it describes that loop, so its tree position
+// attributes it to the loop. See TheoryOfGoalMode.
+func TestRunGoalLoopNotesHangUnderLoopNode(t *testing.T) {
+	cases := []struct {
+		name   string
+		result Result
+		want   string
+	}{
+		{
+			name:   "no done block",
+			result: Result{},
+			want:   "applied no change blocks and emitted no done block",
+		},
+		{
+			name: "parse errors",
+			result: Result{
+				ParseErrors: []*blocks.BlockParseError{{BlockKind: "change", Boundary: "甲子"}},
+			},
+			want: "malformed block(s) could not be corrected",
+		},
+		{
+			name: "unprocessed blocks",
+			result: Result{
+				RemainingBlocks:   []blocks.Block{{Kind: "mystery"}},
+				UnprocessedBlocks: []blocks.Block{{Kind: "mystery"}},
+			},
+			want: "not processed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			result := RunGoal(context.Background(), GoalOptions{
+				Output:   &bytes.Buffer{},
+				GoalTree: func(*tree.Tree) {},
+				Generate: func(_ context.Context, _ int, _ GoalFeedback, _ GoalLoopSummaries, _ string, _ SessionTreeContinuation) (Result, []AttemptStat, error) {
+					calls++
+					if calls == 1 {
+						return tc.result, nil, nil
+					}
+					return doneResult(), nil, nil
+				},
+			})
+			if !result.Achieved {
+				t.Fatal("goal must be achieved by a later change-free done loop")
+			}
+			loop, ok := result.Tree.Node("loop-1")
+			if !ok {
+				t.Fatal("expected a loop-1 node")
+			}
+			found := false
+			for _, child := range loop.Children() {
+				if child.Type == tree.TypeLoopNote && strings.Contains(child.Content, tc.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected a loop-note under loop-1 containing %q", tc.want)
+			}
+			for _, n := range result.Tree.ByType(tree.TypeGoal) {
+				if strings.Contains(n.Content, tc.want) {
+					t.Fatalf("the loop note must not be a goal node, got %q", n.Content)
+				}
+			}
+		})
+	}
+}
+
 func TestRunGoalFirstAttemptAbandonedRetriesNextLoop(t *testing.T) {
 	calls := 0
 	var feedbacks []GoalFeedback

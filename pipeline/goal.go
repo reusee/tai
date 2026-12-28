@@ -179,10 +179,14 @@ duplication. Verdicts and goal-level failure notes are routed through
 goalReporter: recorded as goal structure nodes (tree.TypeGoal) in the
 goal's session tree and forwarded through GoalTreeObserver when one is set
 (a display front-end's Tree tab), or written to the output writer (failure
-notes to stderr) otherwise. A loop-failure note adds no goal node: the
-loop's error is already recorded inside the loop's subtree as its
-run-error event node, so the note goes to stderr only when no observer is
-set.
+notes to stderr) otherwise. A note about one loop — a loop that applied no
+change blocks without emitting a done block, a loop that left emitted
+blocks unprocessed, or a loop that produced uncorrected malformed blocks —
+hangs under that loop's node as a loop-note structure node
+(tree.TypeLoopNote), because the tree position attributes the note to the
+loop it describes. A loop-failure note adds no node: the loop's error is
+already recorded inside the loop's subtree as its run-error event node, so
+the note goes to stderr only when no observer is set.
 `
 
 const TheoryOfGoalCompletionGuards = `
@@ -818,15 +822,17 @@ func (s *goalLoopState) applyLoopError(loopsRun int, err error, reporter goalRep
 // corrective feedback into the next loop and continues; a clean loop
 // with changes and no done block outside the review phase clears the
 // feedback. A loop that leaves blocks of unavailable kinds unprocessed
-// is reported and repeated, whether or not it declared done. See
-// TheoryOfGoalMode, goalReviewDiffPrompt and TheoryOfGoalReviewModel.
+// is reported and repeated, whether or not it declared done. Each
+// per-loop note hangs under the loop's node instead of becoming a goal
+// node. See TheoryOfGoalMode, goalReviewDiffPrompt and
+// TheoryOfGoalReviewModel.
 func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter goalReporter) bool {
 	s.consecutiveErrors = 0
 	s.lastErrMsg = ""
 
 	if len(result.ParseErrors) > 0 {
 		first := result.ParseErrors[0]
-		reporter.failure(fmt.Sprintf(
+		reporter.loopNote(goalLoopNodeName(loopsRun), fmt.Sprintf(
 			"Goal loop %d: %d malformed block(s) could not be corrected (e.g., kind %q boundary %q); some changes may be missing.\n",
 			loopsRun, len(result.ParseErrors), first.BlockKind, first.Boundary))
 		s.pendingDoneVerification = false
@@ -849,7 +855,7 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 		unprocessedKinds = append(unprocessedKinds, block.Kind)
 	}
 	if len(unprocessedKinds) > 0 {
-		reporter.failure(fmt.Sprintf(
+		reporter.loopNote(goalLoopNodeName(loopsRun), fmt.Sprintf(
 			"Goal loop %d left %d block(s) not processed (kinds: %q).\n",
 			loopsRun, len(unprocessedKinds), unprocessedKinds))
 		s.pendingDoneVerification = false
@@ -877,7 +883,7 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 			s.achieved = true
 			return true
 		}
-		reporter.failure(fmt.Sprintf(
+		reporter.loopNote(goalLoopNodeName(loopsRun), fmt.Sprintf(
 			"Goal loop %d applied no change blocks and emitted no done block (model output failure); continuing with corrective feedback.\n",
 			loopsRun))
 		s.feedback = GoalFeedback(goalNoDoneFeedbackPrompt)
@@ -918,13 +924,15 @@ func (s *goalLoopState) applyLoopSuccess(loopsRun int, result Result, reporter g
 	return false
 }
 
-// goalReporter routes one goal-run progress message to its destination:
-// recorded as a goal structure node in the run's session tree and
-// forwarded through the goal tree observer when one is set — a display
-// front-end's Tree tab — or written to the output writer (failure notes
-// to stderr) otherwise, preserving the command-line formatting. A failed
-// loop's error stays inside the loop's subtree as its run-error event
-// node, so the loop failure note adds no goal node. See TheoryOfGoalMode.
+// goalReporter routes one goal-run message to its destination: a
+// goal-level message is recorded as a goal structure node under the tree
+// root, and a note about a single loop is recorded as a loop-note
+// structure node under that loop's node; each is forwarded through the
+// goal tree observer when one is set — a display front-end's Tree tab —
+// or written to the output writer (failure notes to stderr) otherwise,
+// preserving the command-line formatting. A failed loop's error stays
+// inside the loop's subtree as its run-error event node, so the loop
+// failure note adds no node. See TheoryOfGoalMode.
 type goalReporter struct {
 	output   io.Writer
 	observer GoalTreeObserver
@@ -954,6 +962,19 @@ func (r goalReporter) failure(text string) {
 	fmt.Fprint(os.Stderr, text)
 }
 
+// loopNote delivers one note about a single goal loop: a loop-note
+// structure node under the loop's node plus the observer callback when an
+// observer is set, or the text to stderr otherwise. The note hangs under
+// the loop it describes instead of becoming a goal node at the tree root.
+// See TheoryOfGoalMode.
+func (r goalReporter) loopNote(loopNode, text string) {
+	if r.observer != nil {
+		r.recordNode(loopNode, string(tree.TypeLoopNote), tree.TypeLoopNote, text)
+		return
+	}
+	fmt.Fprint(os.Stderr, text)
+}
+
 // loopFailure delivers the failure note of one failed loop: the loop's
 // session subtree already records the error as its run-error event node,
 // so the note adds no goal structure node — it goes to stderr only, and
@@ -964,19 +985,26 @@ func (r goalReporter) loopFailure(text string) {
 	}
 }
 
-// record writes one goal progress message as a tree.TypeGoal structure
-// node under the tree root and forwards the updated tree to the
-// observer. See TheoryOfGoalMode and TheoryOfLoopEvents.
-func (r goalReporter) record(text string) {
+// recordNode writes one goal runner structure node under parent with the
+// given name prefix and type, then forwards the updated tree to the
+// observer. See TheoryOfGoalMode.
+func (r goalReporter) recordNode(parent, prefix string, typ tree.Type, text string) {
 	tr := *r.tree
 	if tr == nil {
 		tr = tree.New()
 		*r.tree = tr
 	}
-	if next, _, err := tr.WriteAuto("root", string(tree.TypeGoal), tree.TypeGoal, tree.AuthorProgram, strings.TrimSpace(text)); err == nil {
+	if next, _, err := tr.WriteAuto(parent, prefix, typ, tree.AuthorProgram, strings.TrimSpace(text)); err == nil {
 		*r.tree = next
 	}
 	r.observer(*r.tree)
+}
+
+// record writes one goal progress message as a tree.TypeGoal structure
+// node under the tree root and forwards the updated tree to the
+// observer. See TheoryOfGoalMode and TheoryOfLoopEvents.
+func (r goalReporter) record(text string) {
+	r.recordNode("root", string(tree.TypeGoal), tree.TypeGoal, text)
 }
 
 // ErrNoTask reports that a goal loop's generation session has no task:

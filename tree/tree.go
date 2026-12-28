@@ -58,7 +58,7 @@ tree theory: writes and transforms on immutable path-copying trees.
   classifies the node, the name marks its kind. There is no separate
   category field — the prefix is part of the type and Type.Prefix derives
   it — so the write surface, merge identity, and chronology stay type-only.
-  The prefixes are structure (root, run, loop, attempt, goal), message
+  The prefixes are structure (root, run, loop, loop-note, attempt, goal), message
   (system, user, model, finish, thoughts, done, abort — finish and thoughts
   carry the model output's finish reason and reasoning trace), event (one
   subtype per recorded occurrence: generator, usage, truncated, retry,
@@ -73,8 +73,10 @@ tree theory: writes and transforms on immutable path-copying trees.
   the event node name prefix the pipeline writes, so typed event nodes
   carry their kind in their names. A run node groups the
   loops of one goal run, so the tree attributes every occurrence to its
-  run and its loop. Summary is a block kind: it records the response's
-  summary block, not a message.
+  run and its loop. A goal runner note about one loop hangs under that
+  loop's node as structure::loop-note, so the position attributes the
+  note to the loop it describes. Summary is a block kind: it records the
+  response's summary block, not a message.
 - Type.Emoji supplies the display glyphs of user-facing trees. The
   glyph is keyed by the type's first part — its prefix — so every type
   of one family (structure, message, event, block, decision, error) carries
@@ -187,6 +189,13 @@ const TypeError Type = "error::error"
 // goal's session tree. A goal repeats runs, and each run owns the loops
 // nested under its run node. See pipeline.TheoryOfGoalRuns.
 const TypeRun Type = "structure::run"
+
+// TypeLoopNote marks one goal runner note about a single goal loop: a
+// loop-level outcome the loop's own subtree does not record, such as a
+// loop that applied no change blocks without emitting a done block. The
+// note is written under the loop's node, not as a goal node, because it
+// describes that loop. See pipeline.TheoryOfGoalMode.
+const TypeLoopNote Type = "structure::loop-note"
 
 // BlockType returns the type of a block node of the given block kind: the
 // kind's structured type in the block family. A block node's type is the

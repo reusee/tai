@@ -392,11 +392,6 @@ func TestByTypeByAuthor(t *testing.T) {
 	}
 }
 
-// TestStructuredTypes verifies the structured type model: every type is a
-// "<prefix>::<name>" string, Type.Prefix and Type.Name split it, BlockType
-// and EventType build the dynamic block and event types, every type's
-// family carries the family's glyph with distinct glyphs across families,
-// and every prefix family is selectable with Filter. See TheoryOfTree.
 func TestStructuredTypes(t *testing.T) {
 	for _, tt := range []struct {
 		typ    Type
@@ -407,6 +402,7 @@ func TestStructuredTypes(t *testing.T) {
 		{TypeLoop, "structure", "loop"},
 		{TypeAttempt, "structure", "attempt"},
 		{TypeGoal, "structure", "goal"},
+		{TypeLoopNote, "structure", "loop-note"},
 		{TypeSystem, "message", "system"},
 		{TypeUser, "message", "user"},
 		{TypeModel, "message", "model"},
@@ -472,7 +468,7 @@ func TestStructuredTypes(t *testing.T) {
 	// carry distinct glyphs.
 	glyphOfPrefix := make(map[string]string)
 	for _, typ := range []Type{
-		TypeRoot, TypeLoop, TypeAttempt, TypeGoal,
+		TypeRoot, TypeLoop, TypeAttempt, TypeGoal, TypeLoopNote,
 		TypeSystem, TypeUser, TypeModel, TypeFinish, TypeThoughts, TypeDone, TypeAbort,
 		TypeUsage, TypeTruncated, TypeRetry, TypeHandoffStart, TypeHandoff,
 		TypeSynthesizedSummary, TypeContinue, TypeIdle, TypeRunError,

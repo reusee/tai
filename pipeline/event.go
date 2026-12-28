@@ -92,11 +92,12 @@ thoughts message node for the reasoning trace and one model node for
 the body text, so the tree carries every attempt's already-generated
 content, not only the successful ones.
 
-Goal progress joins from the outside: RunGoal records verdicts and
-failure notes as tree.TypeGoal structure nodes under the tree root and
-forwards the tree through GoalTreeObserver (see TheoryOfGoalMode); a
-failed loop's error is already recorded inside the loop's subtree as its
-run-error event node, so its failure note adds no goal node.
+Goal progress joins from the outside: RunGoal records goal verdicts as
+tree.TypeGoal structure nodes under the tree root, records a note about
+one loop as a tree.TypeLoopNote node under that loop's node, and forwards
+the tree through GoalTreeObserver (see TheoryOfGoalMode); a failed loop's
+error is already recorded inside the loop's subtree as its run-error event
+node, so its failure note adds no node.
 Context-assembly diagnostics join at startup: Module.Run drains the
 per-scope gotools.TreeEventSink before the first attempt and replays
 each buffered record as a context event node under the session root,
