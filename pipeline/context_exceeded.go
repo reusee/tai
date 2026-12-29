@@ -72,10 +72,11 @@ func asContextExceeded(err error) (*ContextExceededError, bool) {
 // endOnContextExceeded terminates the run on a context-exceeded failure:
 // it condenses the interrupted output into a handoff when one is
 // available, records the failed attempt, and returns the terminal error
-// the goal runner forwards to the next loop. See
+// the goal runner forwards to the next loop. The caller passes the
+// attempt output the handoff decision measures. See
 // TheoryOfContextExceededHandoff.
-func (ls *loopState) endOnContextExceeded(err error, phaseState generators.State, attemptBase int) *ContextExceededError {
-	return &ContextExceededError{Err: err, Handoff: ls.endWithHandoff(err, phaseState, attemptBase)}
+func (ls *loopState) endOnContextExceeded(err error, phaseState generators.State, attemptBase int, incompleteText string) *ContextExceededError {
+	return &ContextExceededError{Err: err, Handoff: ls.endWithHandoff(err, phaseState, attemptBase, incompleteText)}
 }
 
 // applyContextExceededHandoff folds a loop that ended on a

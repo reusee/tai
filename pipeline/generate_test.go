@@ -174,9 +174,10 @@ func TestHandoffRetryState(t *testing.T) {
 		t.Fatal(err)
 	}
 	phaseErr := errors.New("boom")
+	partialOutput := ExtractIncompleteOutput(partial, 1)
 
 	t.Run("HandoffSuccess", func(t *testing.T) {
-		state, count, summary, err := handoffRetryState(partial, phaseErr, 1, func(text string) (*Handoff, error) {
+		state, count, summary, err := handoffRetryState(partial, phaseErr, 1, partialOutput, func(text string) (*Handoff, error) {
 			return &Handoff{Summary: "condensed", Prompt: "condensed"}, nil
 		})
 		if err != nil {
@@ -211,7 +212,7 @@ func TestHandoffRetryState(t *testing.T) {
 	})
 
 	t.Run("HandoffError", func(t *testing.T) {
-		state, count, summary, err := handoffRetryState(partial, phaseErr, 1, func(text string) (*Handoff, error) {
+		state, count, summary, err := handoffRetryState(partial, phaseErr, 1, partialOutput, func(text string) (*Handoff, error) {
 			return nil, errors.New("handoff failed")
 		})
 		if err == nil {
@@ -249,7 +250,7 @@ func TestHandoffRetryState(t *testing.T) {
 	})
 
 	t.Run("NoPartial", func(t *testing.T) {
-		state, count, summary, err := handoffRetryState(base, phaseErr, 1, func(text string) (*Handoff, error) {
+		state, count, summary, err := handoffRetryState(base, phaseErr, 1, "", func(text string) (*Handoff, error) {
 			t.Fatal("handoff should not be called")
 			return nil, nil
 		})
@@ -311,7 +312,7 @@ func TestHandoffRetryStateInjectsUsage(t *testing.T) {
 	handoffUsage.Candidates.TokenCount = 3
 	handoffUsage.Thoughts.TokenCount = 1
 
-	state, _, _, err := handoffRetryState(partial, errors.New("boom"), 1, func(text string) (*Handoff, error) {
+	state, _, _, err := handoffRetryState(partial, errors.New("boom"), 1, strings.Repeat("partial output words ", 10), func(text string) (*Handoff, error) {
 		return &Handoff{Summary: "condensed", Prompt: "condensed", Usage: handoffUsage}, nil
 	})
 	if err != nil {

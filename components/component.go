@@ -92,9 +92,13 @@ and an unconsumed foreign future hands the component foreign parts.
 The component consumes every prefetched outcome in block order and
 falls back to a synchronous Compute call when no future exists
 (direct callers, tests), so the applied parts keep the block order
-regardless of completion order. A dropped future leaks nothing: the
-buffered channel lets the computing goroutine finish, and a panicking
-computation is recovered and delivered as an error outcome.
+regardless of completion order. A reader that inspects an outcome
+without consuming it returns the outcome to its future, so the
+component's Wait still receives it; only a Wait on a future whose
+outcome a consumer took without returning deadlocks. A dropped future
+leaks nothing: the buffered channel lets the computing goroutine
+finish, and a panicking computation is recovered and delivered as an
+error outcome.
 `
 
 // ComponentProcessFunc processes blocks of a specific kind from the parser
@@ -132,9 +136,12 @@ type Prefetched struct {
 type PrefetchFuture chan Prefetched
 
 // Wait blocks until the prefetched computation completes and returns
-// its outcome. The component consuming the block calls Wait exactly
-// once, in block order, so the applied parts keep the block order
-// regardless of completion order. See TheoryOfReadOnlyPrefetch.
+// its outcome. The component consuming the block calls Wait in block
+// order, so the applied parts keep the block order regardless of
+// completion order. A reader that inspects the outcome without
+// consuming it returns the outcome to the future, so the component's
+// Wait receives the same outcome instead of blocking. See
+// TheoryOfReadOnlyPrefetch.
 func (f PrefetchFuture) Wait() Prefetched {
 	return <-f
 }

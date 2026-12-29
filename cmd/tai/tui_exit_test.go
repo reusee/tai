@@ -148,7 +148,7 @@ func TestForkTUIDisplaySkipsPhaseErrorRecoveryOnQuit(t *testing.T) {
 					return nil, newState, ctx.Err()
 				}
 			},
-			OnPhaseError: func(state generators.State, err error) generators.State {
+			OnPhaseError: func(state generators.State, err error, attemptOutput string) generators.State {
 				hookCalled = true
 				return state
 			},

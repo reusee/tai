@@ -311,15 +311,22 @@ The package-level implementation remains a plain function so tests can
 call it directly.
 `
 
+// handoffRetryState condenses the interrupted attempt output of a
+// terminal phase error: it hands the attempt output — the model's
+// thoughts and body text together with the output of the attempt's block
+// processing, as the loop measures it for every handoff decision — to
+// createHandoff, which applies the handoff threshold and produces the
+// summary. Empty output or output at or below the threshold leaves the
+// error alone: fallbackRetryState records it. See TheoryOfHandoff.
 func handoffRetryState(
 	errState generators.State,
 	phaseErr error,
 	prevContentCount int,
+	attemptOutput string,
 	createHandoff func(string) (*Handoff, error),
 ) (newState generators.State, contentCount int, summary string, err error) {
-	partialText := ExtractIncompleteOutput(errState, prevContentCount)
-	if partialText != "" {
-		if handoff, handoffErr := createHandoff(partialText); handoffErr != nil {
+	if attemptOutput != "" {
+		if handoff, handoffErr := createHandoff(attemptOutput); handoffErr != nil {
 			fallbackState, fallbackCount, fallbackSummary := fallbackRetryState(errState, phaseErr)
 			return fallbackState, fallbackCount, fallbackSummary, handoffErr
 		} else if handoff != nil {
@@ -781,7 +788,7 @@ func (Module) GenerateWithResultWithStats(
 				return nil
 			},
 
-			OnPhaseError: func(errState generators.State, phaseErr error) generators.State {
+			OnPhaseError: func(errState generators.State, phaseErr error, attemptOutput string) generators.State {
 				if fatalErr != nil {
 					return errState
 				}
@@ -791,6 +798,7 @@ func (Module) GenerateWithResultWithStats(
 					errState,
 					phaseErr,
 					prevContentCount,
+					attemptOutput,
 					func(text string) (*Handoff, error) {
 						return createHandoff(runCtx, text)
 					},

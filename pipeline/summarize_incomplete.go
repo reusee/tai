@@ -22,15 +22,20 @@ atomicity acknowledgment, and the task-partitioning guidance — and it is
 not repeated here.
 
 The handoff threshold governs when a handoff runs at all. Only output
-that exceeds the threshold — thoughts and body text together — is
-condensed into a handoff. Prefix caching makes a verbatim resend of the
-pre-request state cost only the output, so discarding small output and
-retrying it unchanged is cheaper than generating a handoff. Output at or
-below the threshold is retried directly from the state sent with the
-failed request, with no feedback, error message, or handoff prompt
-appended. The same threshold gates the other handoff paths: the
-synthesized completion summary, and the handoff carried by a terminal
-disk-change or context-exceeded loop end.
+that exceeds the threshold is condensed into a handoff. Every handoff
+decision — the loop's retry decisions, its synthesized completion
+summary, its terminal disk-change and context-exceeded handoffs, and the
+phase-error hook that condenses a terminal error — measures the attempt
+output: the model's thoughts and body text together
+with the output of the attempt's block processing, the prefetched
+results, so a small model response whose blocks produced a large output
+still earns a handoff instead of a verbatim retry that wastes that work.
+The measured text is the material the handoff request receives. Prefix
+caching makes a verbatim resend of the pre-request state cost only the
+output, so discarding small output and retrying it unchanged is cheaper
+than generating a handoff. Output at or below the threshold is retried
+directly from the state sent with the failed request, with no feedback,
+error message, or handoff prompt appended.
 
 All changes are atomic: a truncated or failed attempt applies nothing to
 disk, so there is no completed work on disk and claims that changes took
@@ -159,16 +164,19 @@ func (Module) HandoffObserver() HandoffObserver {
 }
 
 // minHandoffLength is the minimum byte size of produced content —
-// thoughts and body text together — that warrants a handoff summary.
-// Prefix caching makes a verbatim retry from the pre-request state cost
-// only the output, so a handoff is worth its extra generation cost only
-// when discarding larger output would cost more. Content at or below the
+// thoughts and body text together with the output of the attempt's
+// block processing — that warrants a handoff summary. Prefix caching
+// makes a verbatim retry from the pre-request state cost only the
+// output, so a handoff is worth its extra generation cost only when
+// discarding larger output would cost more. Content at or below the
 // threshold is retried verbatim with no feedback appended.
 // See TheoryOfHandoff.
 const minHandoffLength = 8 << 10
 
 // shouldHandoff reports whether the produced content exceeds the
-// handoff threshold. See TheoryOfHandoff.
+// handoff threshold. Every handoff decision passes the attempt output:
+// the model's thoughts and body text together with the output of the
+// attempt's block processing. See TheoryOfHandoff.
 func shouldHandoff(content string) bool {
 	return len(content) > minHandoffLength
 }

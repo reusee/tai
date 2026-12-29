@@ -848,7 +848,7 @@ func TestRunPhaseError(t *testing.T) {
 	withRun(t, func(run Run) {
 		expectedErr := errors.New("phase failed")
 		var onPhaseErrorCalled bool
-		onPhaseError := func(state generators.State, err error) generators.State {
+		onPhaseError := func(state generators.State, err error, attemptOutput string) generators.State {
 			onPhaseErrorCalled = true
 			if err != expectedErr {
 				t.Fatalf("expected %v, got %v", expectedErr, err)
@@ -1092,6 +1092,193 @@ func TestRunHandoffThresholdCountsThoughts(t *testing.T) {
 		}
 		if !handoffCalled {
 			t.Fatal("expected the handoff to trigger when thoughts push the output past the threshold")
+		}
+	})
+}
+
+// TestRunHandoffThresholdCountsBlockOutput verifies that the threshold
+// counts the output of the attempt's block processing together with the
+// model's output: a short response whose block resolves to a large
+// output exceeds the threshold and triggers a handoff, because a
+// verbatim retry would discard that block-processing work.
+// See TheoryOfHandoff.
+func TestRunHandoffThresholdCountsBlockOutput(t *testing.T) {
+	withRun(t, func(run Run) {
+		compute := func(ctx context.Context, block blocks.Block, root *os.Root, httpClient nets.HTTPClient) ([]generators.Part, error) {
+			return []generators.Part{generators.Text(strings.Repeat("b", minHandoffLength))}, nil
+		}
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount == 1 {
+				// A short response carrying one fetch block and no
+				// summary block: the response alone is below the
+				// threshold, its block output pushes it above.
+				return appendPhase("《龘靐 fetch-kind\nx\n龘靐\n")
+			}
+			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
+		}
+		comps := components.ComponentSet{
+			{
+				Kind:    "fetch-kind",
+				Compute: compute,
+				Process: func(ctx context.Context, pctx *components.ProcessContext) components.ProcessResult {
+					var parts []generators.Part
+					for i := range pctx.Blocks {
+						if i < len(pctx.Prefetched) && pctx.Prefetched[i] != nil {
+							outcome := pctx.Prefetched[i].Wait()
+							parts = append(parts, outcome.Parts...)
+							continue
+						}
+						p, err := compute(ctx, pctx.Blocks[i], pctx.Root, pctx.HttpClient)
+						if err != nil {
+							return components.ProcessResult{Err: err}
+						}
+						parts = append(parts, p...)
+					}
+					return components.ProcessResult{Parts: parts}
+				},
+			},
+		}
+		handoffCalled := false
+		_, err := runOnce(run, RunOptions{
+			Generator:                nil,
+			InitialState:             generators.NewPrompts("", nil),
+			Components:               comps,
+			PhaseBuilder:             phaseBuilder,
+			RetryOnMissingCompletion: true,
+			MaxRetries:               1,
+			HTTPClient:               nets.HTTPClient{},
+			Handoff: func(text string) (*Handoff, error) {
+				handoffCalled = true
+				return &Handoff{Summary: "summary", Prompt: "retry prompt"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !handoffCalled {
+			t.Fatal("expected the handoff to trigger when the block output pushes the attempt past the threshold")
+		}
+	})
+}
+
+// TestRunHandoffMeasurementKeepsBlockOutcome verifies that measuring the
+// attempt output for a handoff decision leaves the prefetched block
+// outcomes consumable: the synthesized completion summary measures the
+// block output, and the components still receive their outcomes
+// afterwards instead of blocking on a drained future.
+// See TheoryOfHandoff and components.TheoryOfReadOnlyPrefetch.
+func TestRunHandoffMeasurementKeepsBlockOutcome(t *testing.T) {
+	withRun(t, func(run Run) {
+		compute := func(ctx context.Context, block blocks.Block, root *os.Root, httpClient nets.HTTPClient) ([]generators.Part, error) {
+			return []generators.Part{generators.Text("computed:" + block.Body + strings.Repeat("b", minHandoffLength))}, nil
+		}
+		callCount := 0
+		phaseBuilder := func(g generators.Generator) generators.Phase {
+			callCount++
+			if callCount <= 2 {
+				return appendPhase("《龘靐 fetch-kind\nx\n龘靐\n")
+			}
+			return appendPhase("《龘靐 summary\nDone.\n龘靐\n")
+		}
+		comps := components.ComponentSet{
+			{
+				Kind:    "fetch-kind",
+				Compute: compute,
+				Process: func(ctx context.Context, pctx *components.ProcessContext) components.ProcessResult {
+					parts, err := components.ConsumePrefetchedBlockParts(ctx, pctx,
+						func(ctx context.Context, b blocks.Block) ([]generators.Part, error) {
+							return compute(ctx, b, pctx.Root, pctx.HttpClient)
+						})
+					return components.ProcessResult{Parts: parts, Err: err}
+				},
+			},
+		}
+		handoffCalls := 0
+		result, err := runOnce(run, RunOptions{
+			Generator:                nil,
+			InitialState:             generators.NewPrompts("", nil),
+			Components:               comps,
+			PhaseBuilder:             phaseBuilder,
+			RetryOnMissingCompletion: true,
+			MaxRetries:               1,
+			HTTPClient:               nets.HTTPClient{},
+			Handoff: func(text string) (*Handoff, error) {
+				handoffCalls++
+				return &Handoff{Summary: "synthesized summary", Prompt: "retry prompt"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if handoffCalls != 2 {
+			t.Fatalf("expected 2 handoff requests (retry and synthesized summary), got %d", handoffCalls)
+		}
+		found := false
+		for c := range result.FinalState.Contents() {
+			for _, p := range c.Parts {
+				if text, ok := p.(generators.Text); ok && strings.Contains(string(text), "computed:x") {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatal("expected the block output in the final state: the measurement must not drain the prefetched outcome")
+		}
+	})
+}
+
+// TestRunPhaseErrorReceivesBlockOutput pins the phase-error hook's
+// measurement: the loop hands the hook the attempt output — the model's
+// output together with the output of the attempt's block processing — so
+// a short response whose block resolved to a large output still reaches
+// the hook with that output. See TheoryOfHandoff.
+func TestRunPhaseErrorReceivesBlockOutput(t *testing.T) {
+	withRun(t, func(run Run) {
+		compute := func(ctx context.Context, block blocks.Block, root *os.Root, httpClient nets.HTTPClient) ([]generators.Part, error) {
+			return []generators.Part{generators.Text("computed block output")}, nil
+		}
+		comps := components.ComponentSet{
+			{
+				Kind:    "fetch-kind",
+				Compute: compute,
+				Process: func(ctx context.Context, pctx *components.ProcessContext) components.ProcessResult {
+					return components.ProcessResult{}
+				},
+			},
+		}
+		var attemptOutput string
+		phaseErr := errors.New("phase failed")
+		_, err := runOnce(run, RunOptions{
+			Generator:    nil,
+			InitialState: generators.NewPrompts("", nil),
+			Components:   comps,
+			PhaseBuilder: func(g generators.Generator) generators.Phase {
+				return func(ctx context.Context, state generators.State) (generators.Phase, generators.State, error) {
+					newState, appendErr := state.AppendContent(&generators.Content{
+						Role:  generators.RoleAssistant,
+						Parts: []generators.Part{generators.Text("short\n《龘靐 fetch-kind\nx\n龘靐\n")},
+					})
+					if appendErr != nil {
+						return nil, state, appendErr
+					}
+					return nil, newState, phaseErr
+				}
+			},
+			OnPhaseError: func(state generators.State, err error, output string) generators.State {
+				attemptOutput = output
+				return state
+			},
+		})
+		if !errors.Is(err, phaseErr) {
+			t.Fatalf("expected the phase error, got %v", err)
+		}
+		if !strings.Contains(attemptOutput, "computed block output") {
+			t.Fatalf("expected the block-processing output in the attempt output, got %q", attemptOutput)
+		}
+		if !strings.Contains(attemptOutput, "short") {
+			t.Fatalf("expected the model output in the attempt output, got %q", attemptOutput)
 		}
 	})
 }
@@ -1967,7 +2154,7 @@ func TestRunMaxGenerations(t *testing.T) {
 func TestRunPhaseErrorNilStateFallback(t *testing.T) {
 	withRun(t, func(run Run) {
 		var onPhaseErrorState generators.State
-		onPhaseError := func(state generators.State, err error) generators.State {
+		onPhaseError := func(state generators.State, err error, attemptOutput string) generators.State {
 			onPhaseErrorState = state
 			return state
 		}

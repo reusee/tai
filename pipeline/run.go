@@ -131,15 +131,16 @@ before its closing summary block, the model emitted a summary and
 continued until cut off, or the model ended its response without one —
 or with an abnormal finish reason (e.g., "length" from max-token
 truncation), is retried from the original pre-generation State. Output
-at or below the handoff threshold — thoughts and body text together —
-is retried verbatim: the original State is resent with no feedback
-appended, because prefix caching makes the resend cost only the output
-while a handoff would add a generation (see TheoryOfHandoff).
-Truncation often happens because the model attempted too many changes
-in a single turn. When output exceeds the threshold, the handoff
-process creates a self-contained summary carrying forward established
-conclusions, attempted changes, and task-partitioning guidance. The
-retry user prompt explicitly instructs the model to partition extensive
+at or below the handoff threshold — thoughts and body text together
+with the output of the attempt's block processing — is retried
+verbatim: the original State is resent with no feedback appended,
+because prefix caching makes the resend cost only the output while a
+handoff would add a generation (see TheoryOfHandoff). Truncation often
+happens because the model attempted too many changes in a single turn.
+When output exceeds the threshold, the handoff process creates a
+self-contained summary carrying forward established conclusions,
+attempted changes, and task-partitioning guidance. The retry user
+prompt explicitly instructs the model to partition extensive
 modifications: implement an initial manageable subset of changes in the
 current response, end with a summary block, and use a continue block to
 carry over the remaining work into subsequent generations, preventing
@@ -673,7 +674,8 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 			// TheoryOfDiskChangeHandoff.
 			var diskChanged *changes.DiskChangedError
 			if errors.As(generationErr, &diskChanged) {
-				return generationResult{state: phaseState}, ls.endOnDiskChange(generationErr, phaseState, attemptBase)
+				return generationResult{state: phaseState}, ls.endOnDiskChange(generationErr, phaseState, attemptBase,
+					ls.handoffOutputText(phaseState, attemptBase, prefetchedFutures))
 			}
 			// A context-exceeded failure cannot be repaired by
 			// retrying the attempt: the same messages exceed the
@@ -683,7 +685,8 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 			// next loop, whose fresh scope rebuilds a smaller context.
 			// See TheoryOfContextExceededHandoff.
 			if generators.IsContextExceeded(generationErr) {
-				return generationResult{state: phaseState}, ls.endOnContextExceeded(generationErr, phaseState, attemptBase)
+				return generationResult{state: phaseState}, ls.endOnContextExceeded(generationErr, phaseState, attemptBase,
+					ls.handoffOutputText(phaseState, attemptBase, prefetchedFutures))
 			}
 			// Retry on any error when content was output during
 			// the attempt. Output above the handoff threshold retries
@@ -716,8 +719,11 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 					// feedback or error text is appended. The
 					// pre-request state is the loop state the attempt
 					// started from, which is not replaced by the
-					// partial state here. See TheoryOfHandoff.
-					incompleteText := ExtractIncompleteOutput(phaseState, prevCount)
+					// partial state here. The measured output counts
+					// the attempt's block-processing output with the
+					// model's output, because the retry discards that
+					// work. See TheoryOfHandoff.
+					incompleteText := attemptOutputText(phaseState, prevCount, prefetchedFutures)
 					if !shouldHandoff(incompleteText) {
 						ls.recordAttemptUsage(phaseState, attemptBase, "")
 						if ls.opts.OnAttemptTruncated != nil {
@@ -912,11 +918,14 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 		// cost only the output, so no feedback is appended (see
 		// TheoryOfHandoff). Above the threshold the handoff condenses
 		// the incomplete output and the retry feedback follows.
-		// attemptBase is both the incomplete-output window and the
-		// usage-injection window: the injection sums this attempt's
-		// own last usage with the handoff spend, never a prior
-		// attempt's. See TheoryOfHandoffUsageAccounting.
-		incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
+		// The measured output is the model's thoughts and body text
+		// together with the output of the attempt's block processing,
+		// which the retry discards. attemptBase is both the
+		// incomplete-output window and the usage-injection window: the
+		// injection sums this attempt's own last usage with the handoff
+		// spend, never a prior attempt's. See
+		// TheoryOfHandoffUsageAccounting.
+		incompleteText := attemptOutputText(phaseState, attemptBase, prefetchedFutures)
 		if !shouldHandoff(incompleteText) {
 			ls.recordAttemptUsage(phaseState, attemptBase, "")
 			if ls.opts.OnAttemptTruncated != nil {
@@ -1002,7 +1011,13 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 
 	if generationErr != nil {
 		if ls.opts.OnPhaseError != nil {
-			phaseState = ls.opts.OnPhaseError(phaseState, generationErr)
+			// The hook receives the attempt output — the model's
+			// thoughts and body text together with the output of the
+			// attempt's block processing — so a hook that condenses the
+			// interrupted output into a handoff measures the same text
+			// as the loop's own handoff decisions. See TheoryOfHandoff.
+			phaseState = ls.opts.OnPhaseError(phaseState, generationErr,
+				attemptOutputText(phaseState, attemptBase, prefetchedFutures))
 		}
 		// The failed attempt's produced content joins the tree as its
 		// own nodes before the terminal error ends the run: every
@@ -1022,10 +1037,12 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 	// output exceeds the handoff threshold — including generations
 	// whose blocks trigger components — because the summary block is
 	// mandatory in every response: the attempt statistics and the
-	// display front-end's Tree tab need the completion signal. See
-	// TheoryOfLoops and TheoryOfHandoff.
+	// display front-end's Tree tab need the completion signal. The
+	// measured output includes the attempt's block-processing output,
+	// as every handoff decision does. See TheoryOfLoops and
+	// TheoryOfHandoff.
 	if len(generationSummaries) == 0 && ls.opts.Handoff != nil {
-		incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
+		incompleteText := attemptOutputText(phaseState, attemptBase, prefetchedFutures)
 		if shouldHandoff(incompleteText) {
 			// Record the handoff request's start immediately.
 			// See TheoryOfLoopEvents.
@@ -1048,7 +1065,8 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 				})
 				if appendErr != nil {
 					if ls.opts.OnPhaseError != nil {
-						phaseState = ls.opts.OnPhaseError(phaseState, appendErr)
+						phaseState = ls.opts.OnPhaseError(phaseState, appendErr,
+							attemptOutputText(phaseState, attemptBase, prefetchedFutures))
 					}
 					// The exhausted attempt's produced content joins
 					// the tree before the error ends the run. See
@@ -1071,7 +1089,8 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 			// TheoryOfDiskChangeHandoff.
 			var flushDiskChanged *changes.DiskChangedError
 			if errors.As(serr, &flushDiskChanged) {
-				return generationResult{state: phaseState}, ls.endOnDiskChange(serr, phaseState, attemptBase)
+				return generationResult{state: phaseState}, ls.endOnDiskChange(serr, phaseState, attemptBase,
+					ls.handoffOutputText(phaseState, attemptBase, prefetchedFutures))
 			}
 			// The hook's failure ends the run, but the attempt's
 			// produced content joins the tree first: every failure
@@ -1419,7 +1438,7 @@ func (ls *loopState) recordAttemptUsage(state generators.State, attemptBaseCount
 	ls.logger.InfoContext(ls.ctx, "usage", args...)
 }
 
-func (ls *loopState) endWithHandoff(err error, phaseState generators.State, attemptBase int) *Handoff {
+func (ls *loopState) endWithHandoff(err error, phaseState generators.State, attemptBase int, incompleteText string) *Handoff {
 	// The terminated attempt's produced content joins the tree before
 	// the handoff request is sent, so the record keeps the attempt's
 	// thoughts and body text beside its handoff. See
@@ -1437,9 +1456,10 @@ func (ls *loopState) endWithHandoff(err error, phaseState generators.State, atte
 	}
 	var handoff *Handoff
 	if ls.opts.Handoff != nil {
-		incompleteText := ExtractIncompleteOutput(phaseState, attemptBase)
 		// Only output above the handoff threshold warrants a handoff
-		// request. See TheoryOfHandoff.
+		// request. The caller passes the attempt output — the model's
+		// output together with the block-processing output. See
+		// TheoryOfHandoff.
 		if shouldHandoff(incompleteText) {
 			ls.writeEventNode("handoff-start", "handoff started for the incomplete output:\n\n"+incompleteText)
 			if h, herr := ls.opts.Handoff(handoffInput(incompleteText, ls.sessionTree, ls.sessionParent())); herr == nil && h != nil {
@@ -1455,11 +1475,13 @@ func (ls *loopState) endWithHandoff(err error, phaseState generators.State, atte
 }
 
 // endOnDiskChange terminates the run on a disk-change failure: it
-// condenses the interrupted output into a handoff when one is available,
-// records the failed attempt, and returns the terminal error the goal
-// runner forwards to the next loop. See TheoryOfDiskChangeHandoff.
-func (ls *loopState) endOnDiskChange(err error, phaseState generators.State, attemptBase int) *DiskChangeHandoffError {
-	return &DiskChangeHandoffError{Err: err, Handoff: ls.endWithHandoff(err, phaseState, attemptBase)}
+// condenses the interrupted output into a handoff when one is
+// available, records the failed attempt, and returns the terminal error
+// the goal runner forwards to the next loop. The caller passes the
+// attempt output the handoff decision measures. See
+// TheoryOfDiskChangeHandoff.
+func (ls *loopState) endOnDiskChange(err error, phaseState generators.State, attemptBase int, incompleteText string) *DiskChangeHandoffError {
+	return &DiskChangeHandoffError{Err: err, Handoff: ls.endWithHandoff(err, phaseState, attemptBase, incompleteText)}
 }
 
 // finishWithError fills the result with the final state and yields the
@@ -1608,7 +1630,12 @@ type RunOptions struct {
 	// OnPhaseError is called when a phase returns an error, before
 	// the loop stops. The returned state is included in the Result.
 	// Used for error logging, tapping, or appending error content.
-	OnPhaseError func(state generators.State, err error) generators.State
+	// attemptOutput is the attempt output — the model's thoughts and
+	// body text together with the output of the attempt's block
+	// processing — so a hook that condenses the interrupted output into
+	// a handoff measures the same text as the loop's own handoff
+	// decisions. See TheoryOfHandoff.
+	OnPhaseError func(state generators.State, err error, attemptOutput string) generators.State
 
 	// RetryOnMissingCompletion enables retry when no summary block is
 	// found in the collected blocks after an attempt, or when the finish
@@ -1976,9 +2003,10 @@ func (Module) Run(
 }
 
 // ExtractIncompleteOutput collects Text and Thought parts from contents
-// appended after prevCount, returning them as a single string for
-// summarization. It is shared by the pipeline's retry summarization
-// (handoffRetryState) and the loop's own retry paths.
+// appended after prevCount, returning them as a single string. It is
+// the model-output half of attemptOutputText, which adds the attempt's
+// block-processing output for the loop's handoff decisions. See
+// TheoryOfHandoff.
 func ExtractIncompleteOutput(state generators.State, prevCount int) string {
 	var parts []string
 	i := 0

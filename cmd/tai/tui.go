@@ -1981,11 +1981,11 @@ func withTUICancellation(run pipeline.Run) pipeline.Run {
 		// asking for a recovery request. See TheoryOfTUIExit and
 		// pipeline.TheoryOfRunCancellation.
 		if onPhaseError := opts.OnPhaseError; onPhaseError != nil {
-			opts.OnPhaseError = func(state generators.State, err error) generators.State {
+			opts.OnPhaseError = func(state generators.State, err error, attemptOutput string) generators.State {
 				if ctxErr := runCtx.Err(); ctxErr != nil {
 					return state
 				}
-				return onPhaseError(state, err)
+				return onPhaseError(state, err, attemptOutput)
 			}
 		}
 		inner := run(runCtx, opts, result)
