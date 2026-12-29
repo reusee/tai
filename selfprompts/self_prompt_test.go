@@ -242,6 +242,33 @@ func TestSecurityRulesInPrompts(t *testing.T) {
 	}
 }
 
+// TestSelfPromptRanksBelowSystemInstructions checks that both the kind
+// prompt and the rendered section state the rank of the map: the fixed
+// system instructions win on a conflict, because an entry can fall out of
+// date with the instructions or hold a mistake from an earlier session, and
+// the model corrects or deletes the entry. See TheoryOfSelfPrompt.
+func TestSelfPromptRanksBelowSystemInstructions(t *testing.T) {
+	for _, prompt := range []struct {
+		name string
+		text string
+	}{
+		{"kind prompt", SelfPromptBlockPrompt},
+		{"section header", selfPromptSectionHeader},
+	} {
+		flat := strings.Join(strings.Fields(prompt.text), " ")
+		for _, want := range []string{
+			"The fixed system instructions rank above",
+			"the instructions changed across versions or because the entry holds a mistake from an earlier session",
+			"follow the system instructions, then correct or delete the entry with a self-prompt block",
+			"the entry is misaligned, not the instructions",
+		} {
+			if !strings.Contains(flat, want) {
+				t.Fatalf("%s lacks %q", prompt.name, want)
+			}
+		}
+	}
+}
+
 // TestSelfPromptPromptImposesNoContentPolicy checks the other half of the
 // contract: outside the harm limits and the size budget, the kind prompt
 // leaves the content to the model. A rule that narrows what an entry may
