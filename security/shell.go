@@ -49,12 +49,14 @@ component, such as /usr, /etc, or /home), the whole current directory (*, **,
 ., .., ./*, ./**, ../*, ../**), or the home directory (~, $HOME, ${HOME}, and
 their /*, /** forms) is rejected. A trailing /** is treated like /* because
 both name the whole contents of the target directory. Targets are matched on
-the argument's literal text after path cleaning. Exact home forms remain
-recognizable through parameter expansion; any other dynamic target passes.
-The filter stays deliberately small — it catches the common catastrophic
-shapes and lets every other command through — because enumerating dangerous
-commands is the same error-prone exercise as the allowlist; the container
-sandbox remains the real containment.
+the argument's literal text after path cleaning. Only a bare parameter
+expansion ($NAME or ${NAME}) renders as its source text, so an exact home
+form stays recognizable; an expansion carrying any operator, subscript, or
+modifier, such as ${HOME:-/tmp} or ${HOME[0]}, is dynamic and renders nothing.
+Any other dynamic target passes. The filter stays deliberately small — it
+catches the common catastrophic shapes and lets every other command through —
+because enumerating dangerous commands is the same error-prone exercise as the
+allowlist; the container sandbox remains the real containment.
 
 Every rule above is stated in the shell block system prompt as well, so the
 model reads a restriction instead of discovering it through a rejection
@@ -354,10 +356,25 @@ func wordString(w *syntax.Word) string {
 	return target
 }
 
+// isPlainParamExp reports whether a parameter expansion is the bare form
+// $name or ${name}: a name with no operator, subscript, modifier, or nested
+// expansion. Only such a form renders as its source text; any other form is
+// dynamic and its value is unknown at validation time.
+func isPlainParamExp(p *syntax.ParamExp) bool {
+	return p.Param != nil && p.Flags == nil &&
+		!p.Excl && !p.Length && !p.Width && !p.IsSet &&
+		p.Split == syntax.OptUnset && p.GlobSubst == syntax.OptUnset && p.RcExpand == syntax.OptUnset &&
+		p.NestedParam == nil && p.Index == nil && len(p.Subscripts) == 0 &&
+		len(p.Modifiers) == 0 && p.Slice == nil &&
+		p.Repl == nil && p.Names == 0 && p.Exp == nil
+}
+
 // writeWordPartString writes the literal text of a word part to the builder.
-// It handles Lit, SglQuoted, and DblQuoted parts, and renders a plain
-// parameter expansion as its source text: "$NAME" or "${NAME}". Every other
-// part type produces no output.
+// It handles Lit, SglQuoted, and DblQuoted parts, and renders a bare
+// parameter expansion as its source text: "$NAME" or "${NAME}". A parameter
+// expansion with an operator, subscript, modifier, or nested expansion is
+// dynamic and writes nothing, so it cannot pass for an exact home form.
+// Every other part type produces no output.
 func writeWordPartString(sb *strings.Builder, part syntax.WordPart) {
 	switch p := part.(type) {
 	case *syntax.Lit:
@@ -369,7 +386,7 @@ func writeWordPartString(sb *strings.Builder, part syntax.WordPart) {
 			writeWordPartString(sb, dp)
 		}
 	case *syntax.ParamExp:
-		if p.Param == nil {
+		if !isPlainParamExp(p) {
 			return
 		}
 		if p.Short {
