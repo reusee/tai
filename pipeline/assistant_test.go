@@ -183,3 +183,22 @@ func TestAssistantPromptSelfContained(t *testing.T) {
 		}
 	}
 }
+
+// TestAssistantPromptListsScenarios verifies the prompt carries the
+// consultative scenario guide and the implementation boundary. See
+// TheoryOfAssistantBlocks.
+func TestAssistantPromptListsScenarios(t *testing.T) {
+	prompt := AssistantBlockSystemPrompt
+	for _, want := range []string{
+		"never for concrete implementation work",
+		"Emit an assistant block for these consultative scenarios",
+		"Do not emit an assistant block for",
+		"second opinion",
+		"security audit",
+		"Concrete implementation work",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("AssistantBlockSystemPrompt must include %q", want)
+		}
+	}
+}

@@ -16,8 +16,10 @@ import (
 
 const TheoryOfAssistantBlocks = `
 The assistant block lets the session's model ask a one-shot question to a
-second, assistant model, so a small main model can borrow world knowledge it
-lacks. Each block is one independent request, not a conversation: the body
+second, assistant model, so a small main model can borrow knowledge and
+judgment it lacks. The use is consultative — knowledge, design judgment,
+diagnosis, review — never concrete implementation, which stays with the main
+model. Each block is one independent request, not a conversation: the body
 goes to the assistant as the user prompt of a fresh single-message state
 with no system prompt, and the response's text parts — thoughts excluded —
 return as user content for the next generation. The assistant model sees
@@ -48,7 +50,26 @@ const maxAssistantRequestRunes = 1024
 const AssistantBlockSystemPrompt = `
 Assistant Block Kind:
 
-Use the "assistant" kind to ask a one-shot question to the assistant model. The assistant model is a second model that complements the session's model with world knowledge the model may lack; use it whenever the task needs a fact, a definition, or background knowledge the model is unsure about. The block body is the request; the opening header carries no query parameter.
+Use the "assistant" kind to ask a one-shot question to the assistant model. The assistant model is a second model that complements the session's model with knowledge and judgment the main model lacks. Use it for consultative work and never for concrete implementation work. The block body is the request; the opening header carries no query parameter.
+
+**Emit an assistant block for these consultative scenarios:**
+- Obscure protocol, language, or runtime details: RFC rules, undefined behavior, version-specific quirks.
+- Domain knowledge outside general programming: cryptography, codecs, finance precision rules, kernel mechanisms.
+- The idiomatic usage or known pitfalls of a large third-party library or framework.
+- A comparison of candidate designs — data structures, concurrency models, caching strategies — under stated constraints, with a recommendation.
+- A review of a public API contract, module boundary, or error model before the implementation starts.
+- A risk assessment of a breaking change, such as a schema migration or a state machine refactor, with a rollback plan.
+- A second opinion after two or three failed fix attempts: send the symptom, a minimal reproduction, and the error.
+- Static reasoning about a deadlock, race condition, memory leak, or distributed consistency anomaly.
+- An algorithm design, complexity analysis, or performance optimization for a dynamic programming, graph, or spatial indexing problem.
+- An enumeration of edge cases for a state machine, permission matrix, regular expression, or SQL query.
+- A security audit of sensitive code: authentication, encryption, SQL concatenation, deserialization, command execution.
+
+**Do not emit an assistant block for:**
+- Concrete implementation work: writing routine code, boilerplate, batch renames, formatting, or generating diffs. Implement these directly.
+- Facts that a local command, compiler, linter, or test verifies directly.
+- Trivial work with no ambiguity.
+- Open-ended requirements that need several clarification rounds.
 
 **Semantics:**
 - Each block is one independent request, not a conversation: the body is sent as the user prompt of a single-message state with no system prompt. The assistant model sees only the block body: it has no access to this conversation, the system prompt, the files, the session tree, or any other block.
@@ -58,7 +79,7 @@ Use the "assistant" kind to ask a one-shot question to the assistant model. The 
 - An empty body, an over-limit body, or a failed request is fed back as a text part in the next round; correct the block and emit it again.
 
 **Rules:**
-- Decide by the task's concrete need whether to use this kind; no pattern requires it, and a task that needs no outside knowledge emits no assistant block.
+- Decide by the scenarios above whether the task needs this kind; no pattern requires it.
 - Assistant responses are NOT available in the current response: they arrive as user content at the start of the NEXT round.
 - Do NOT emit change blocks whose content depends on an assistant response: the response has not arrived yet.
 - After the last assistant block's closing line, emit the summary block IMMEDIATELY, then end the response and wait for the response.
