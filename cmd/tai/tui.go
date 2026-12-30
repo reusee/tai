@@ -37,7 +37,8 @@ command wires them with tai-specific capture:
 generators.Content is converted to taiui.Line by captureContent, the
 session tree pipeline.Run yields is rendered by the Tree tab
 (TheoryOfTreeTab), and the request lifecycle is tracked by
-isGeneratingLog and outputStatus.
+isGeneratingLog and outputStatus, with the model family in use —
+resolved from generators.ModelFamily — shown beside it.
 
 The TUI interface replaces stdout with a terminal UI whose permanent tabs
 are Tree, Output, and Logs. Every tab
@@ -809,6 +810,12 @@ type TUI struct {
 	// its full height, and clicks on the bottom row drive ordinary tab
 	// interaction. runWithTUI sets it. See TheoryOfTUIChatInput.
 	interactive bool
+
+	// modelFamily names the model family in use, resolved from
+	// generators.ModelFamily before the generation goroutine starts.
+	// The Output tab's left title status shows it beside the request
+	// state. runWithTUI sets it. See TheoryOfTabTitleStatus.
+	modelFamily string
 
 	// Chat input bar state, guarded by mu. In interactive sessions the
 	// bar is rendered as the bottom row of the Output tab; inputFocused
@@ -2149,6 +2156,12 @@ func runWithTUI(app apps.App, scope dscope.Scope) {
 	// generation state and events reach the TUI. The loop must be
 	// resolved after the writer forks — see TheoryOfTUIDisplayFork.
 	scope = forkTUIDisplay(scope, tui)
+	// The Output tab's title row shows the model family in use, resolved
+	// from the default generator through the scope before the generation
+	// goroutine starts. The lookup runs after the display fork so any
+	// resolution log record lands in the Logs tab. See
+	// TheoryOfTabTitleStatus.
+	tui.modelFamily = string(scope.Get[generators.ModelFamily]())
 	// Display the user's chat input (flags.Chats) at the top of the
 	// Output tab before the command starts generating. The chat lives in
 	// the initial generation state, which the tuiOutputState decorator

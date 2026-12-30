@@ -12,8 +12,8 @@ import (
 // render() holds the lock while computing the displays and building the
 // root. See TheoryOfTUI.
 
-// outputStatus renders the Output tab's left status: the request
-// lifecycle state as one key value segment — state done, state handoff,
+// outputStatus renders the request lifecycle segment of the Output tab's
+// left status: one key value segment — state done, state handoff,
 // state processing <kind> <elapsed>, or state generating — or "" when
 // none applies. A component's block processing is observed through the
 // display decorator, because the session tree carries the block-result
@@ -113,15 +113,23 @@ func wrappedDisplay(t *TUI, idx int, box taiui.Box) []taiui.Line {
 	return nil
 }
 
-// tabStatus renders a tab's left status: the tab's mutable state as key
-// value segments, or "" for a tab that carries no state. The title's
-// center keeps the tab's fixed name. See TheoryOfTabTitleStatus.
+// tabStatus renders a tab's left status: the tab's mutable state — and,
+// on the Output tab, the model family in use — as key value segments,
+// or "" for a tab that carries no status. The title's center keeps the
+// tab's fixed name. See TheoryOfTabTitleStatus.
 func (t *TUI) tabStatus(kind tuiTab) string {
 	switch kind {
 	case tabTree:
 		return t.treeStatus()
 	case tabOutput:
-		return outputStatus(t.finished, t.generating, t.handoff, t.blockProcessing, t.blockProcessingElapsedLocked())
+		family := ""
+		if t.modelFamily != "" {
+			family = "family " + t.modelFamily
+		}
+		return statusText(
+			family,
+			outputStatus(t.finished, t.generating, t.handoff, t.blockProcessing, t.blockProcessingElapsedLocked()),
+		)
 	}
 	return ""
 }

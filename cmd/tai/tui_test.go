@@ -479,6 +479,34 @@ func TestTUIOutputStatus(t *testing.T) {
 	}
 }
 
+// TestTUIOutputStatusModelFamily pins the Output tab's model family
+// segment: the family in use leads the title row's left status, and an
+// empty family drops the segment. See TheoryOfTabTitleStatus.
+func TestTUIOutputStatusModelFamily(t *testing.T) {
+	tui := newTUIForTest()
+	tui.modelFamily = "gemini"
+	tui.mu.Lock()
+	got := tui.tabStatus(tabOutput)
+	tui.mu.Unlock()
+	if got != "family gemini" {
+		t.Fatalf("expected the model family segment alone before any activity, got %q", got)
+	}
+	tui.mu.Lock()
+	tui.generating = true
+	got = tui.tabStatus(tabOutput)
+	tui.mu.Unlock()
+	if got != "family gemini / state generating" {
+		t.Fatalf("expected the model family beside the request state, got %q", got)
+	}
+	tui.mu.Lock()
+	tui.modelFamily = ""
+	got = tui.tabStatus(tabOutput)
+	tui.mu.Unlock()
+	if got != "state generating" {
+		t.Fatalf("expected an empty family to drop the segment, got %q", got)
+	}
+}
+
 // TestTUIBlockProcessingTimer verifies the Output tab's processing status
 // carries an elapsed stopwatch segment and that the timer state follows
 // the processing lifecycle. See TheoryOfTUIBlockProcessing.

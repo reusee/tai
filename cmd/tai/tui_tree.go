@@ -15,13 +15,14 @@ import (
 const TheoryOfTabTitleStatus = `
 Tab title status theory (cmd/tai):
 - A tab title's center carries only the tab's fixed name: Tree, Output,
-  Logs, Record. Every mutable state of the tab goes to the title
-  row's left side, two cells from the box's left edge, so the name never
-  moves while the state changes and the eye finds the state in one place.
+  Logs, Record. Every mutable state of the tab — and the Output tab's
+  model family — goes to the title row's left side, two cells from the
+  box's left edge, so the name never moves while the state changes and
+  the eye finds the state in one place.
 - The left status is a sequence of key value segments joined with " / ":
-  "view all / run 1 / loop 3 / attempt 2" on the Tree tab, "state
-  generating" on the Output tab, "count 3 / matches 5 / id 2" in the
-  record browser — the matches segment appears while a global search's
+  "view all / run 1 / loop 3 / attempt 2" on the Tree tab, "family gemini
+  / state generating" on the Output tab, "count 3 / matches 5 / id 2" in
+  the record browser — the matches segment appears while a global search's
   match list is the view. A segment whose state is unavailable is
   dropped, so the Tree tab reads "view all" alone when no loop is
   visible, and "run 1 / loop 3" alone when the visible entry sits under
@@ -44,9 +45,11 @@ Tab title status theory (cmd/tai):
   attempt node, number parsed from its content). The run segment appears
   only in a goal session, whose tree nests its loops under run nodes; a
   plain session has no run ancestor and shows the loop segment alone. The
-  Output tab shows the request lifecycle: done, handoff, block processing,
-  or generating. A tab with no mutable state, such as the Logs tab,
-  carries no status.
+  Output tab shows the model family in use, then the request lifecycle:
+  done, handoff, block processing, or generating. The family segment
+  reads "family <family>", resolved from generators.ModelFamily, and is
+  dropped when the family is empty. A tab with no mutable state, such as
+  the Logs tab, carries no status.
 `
 
 const TheoryOfTreeTab = `
