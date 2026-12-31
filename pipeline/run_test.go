@@ -40,6 +40,71 @@ func withRun(t *testing.T, fn func(Run)) {
 	fn(run)
 }
 
+// TestRunFileStoreRollbackOnRetry reproduces the state rollback on a
+// truncated attempt: the generator state is bound to the MemoryStore and
+// the generate phase rolls the store back to the input state's version, so
+// the retry never sees the failed attempt's pending changes.
+// See changes.TheoryOfFileStoreBinding.
+func TestRunFileStoreRollbackOnRetry(t *testing.T) {
+	scope := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() *records.Recorder { return nil },
+	)
+	run := scope.Get[Run]()
+	buildGenerate := scope.Get[generators.BuildGenerate]()
+
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	store := changes.NewMemoryStore(changes.NewRootStore(root))
+
+	pendingVisibleOnRetry := false
+	gen := &summarizeRetryMockGenerator{
+		responses: []string{
+			"《龘靐 change:?op=WRITE&file-path=a.go\npackage a\n龘靐\n",
+			"《龘靐 summary\nDone.\n龘靐\n",
+		},
+		onCall: func(call int) {
+			if call != 1 {
+				return
+			}
+			if _, err := store.ReadFile("a.go"); err == nil {
+				pendingVisibleOnRetry = true
+			}
+		},
+	}
+
+	_, err = runOnce(run, RunOptions{
+		Generator:    gen,
+		InitialState: changes.BindFileStore(generators.NewPrompts("", nil), store),
+		PhaseBuilder: func(g generators.Generator) generators.Phase {
+			return buildGenerate(g, nil)(nil)
+		},
+		BlockHandler: func(block blocks.Block) (bool, error) {
+			if block.Kind != "change" {
+				return false, nil
+			}
+			return true, store.WriteFile("a.go", []byte(block.Body), 0644)
+		},
+		RetryOnMissingCompletion: true,
+		MaxRetries:               1,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gen.calls != 2 {
+		t.Fatalf("expected 2 attempts (initial + truncated retry), got %d", gen.calls)
+	}
+	if pendingVisibleOnRetry {
+		t.Fatal("the retry must not see the truncated attempt's pending change: the state rollback must roll the file store back")
+	}
+}
+
 // runOnce runs the loop to completion and returns the result and the
 // terminal error, if any. It drains the event iterator — events carry
 // the run's notable occurrences (see TheoryOfLoopEvents) and only the

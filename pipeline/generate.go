@@ -22,9 +22,10 @@ import (
 const TheoryOfStreamingApply = `
 Change blocks are applied to an in-memory MemoryStore as they are parsed from
 streamed model output, rather than directly to disk. The in-memory semantics —
-early error detection, reset on retry, single-batch flush on generation
+early error detection, rollback on retry, single-batch flush on generation
 success, and in-memory content as the base for subsequent same-file edits —
-are documented in changes.TheoryOfInMemoryApply.
+are documented in changes.TheoryOfInMemoryApply and
+changes.TheoryOfFileStoreBinding.
 
 The streaming-specific mechanism is a BlockHandler callback on ParserState: when a
 complete change block is parsed during AppendContent, the handler applies it via
@@ -35,9 +36,10 @@ so the retry loop provides change-block-specific guidance — the retry discards
 change blocks from the failed attempt, so the model must re-emit every intended
 change block — and routes the error through OnPhaseError like any other phase error,
 which summarizes partial model output before the retry (see
-TheoryOfSummaryRetryOnError). The MemoryStore is reset by the OnAttemptStart callback
-on each retry, discarding failed changes; when retries are exhausted, generation
-stops.
+TheoryOfSummaryRetryOnError). The MemoryStore is bound to the generator state:
+generating from a rolled-back state rolls the store back to that state's version,
+so a retry discards the failed attempt's pending changes; when retries are
+exhausted, generation stops.
 
 Non-change blocks are collected by the handler into an external slice for
 post-phase processing by ProcessComponents. Successfully applied change blocks are
@@ -52,7 +54,7 @@ nothing.
 
 Applied change blocks join the session tree as described in
 TheoryOfSessionTree. The record resets with each attempt, mirroring the
-MemoryStore reset, so a failed attempt's blocks never reach the tree.
+MemoryStore rollback, so a failed attempt's blocks never reach the tree.
 `
 
 const maxRetriesForMissingSummary = 3
@@ -384,8 +386,9 @@ component-triggering-block rule, and the retry feedback wording live in
 TheoryOfLoops; every violating attempt is retried from the original
 pre-generation State, whose immutability (see TheoryOfStateImmutability
 in generators/state.go) keeps the retry on a clean snapshot. Change
-blocks from a failed attempt are not applied: the MemoryStore reset on
-retry is covered by TheoryOfStreamingApply. Output at or below the
+blocks from a failed attempt are not applied: the MemoryStore rolls back
+with the retry state (see TheoryOfStreamingApply and
+changes.TheoryOfFileStoreBinding). Output at or below the
 handoff threshold is retried verbatim, with no feedback appended; above
 it the retry carries a handoff summary (see TheoryOfHandoff). This retry
 handles successful-but-incomplete or non-conforming output; the
@@ -397,8 +400,8 @@ summary kind and the finish reason in the state for abnormal termination.
 Because blocks are collected by the BlockHandler during AppendContent
 (not stored in ParserState), the check is a simple scan of the collected
 slice. The finish reason is extracted from RoleLog content appended by
-the generator. On retry, the collected blocks are reset alongside the
-MemoryStore in the OnAttemptStart callback, ensuring both external states
+the generator. On retry, the collected blocks are reset and the bound
+MemoryStore rolls back with the state, ensuring both external states
 are consistent with the rolled-back State (see TheoryOfParserState in
 blocks/parser_state.go); re-emitting the blocks in the retry attempt is
 what makes them take effect. The retry carries a handoff summary into the
@@ -450,15 +453,6 @@ and the command appends no trailing chat content of its own, so the
 restate, when present, remains the last part.
 `
 
-// GenerateWithResultWithStats runs the full codes generation pipeline and
-// returns the Result together with the attempt statistics collected during the
-// run. The statistics are returned so that callers that run multiple
-// independent generation sessions — such as the goal runner — can accumulate
-// them and attribute each attempt to its goal loop. The goal's cross-loop
-// material — the previous loops' summaries and the previous loop's feedback —
-// joins the loop's initial user context, never the system prompt, so the
-// system prompt stays byte-identical across the loops of a run and remains in
-// the LLM prefix cache. See TheoryOfAttemptStatistics and TheoryOfGoalMode.
 func (Module) GenerateWithResultWithStats(
 	partsProvider codetypes.PartsProvider,
 	comps CodesComponents,
@@ -499,8 +493,10 @@ func (Module) GenerateWithResultWithStats(
 		// The underlying root store enables write conflict detection and
 		// disk-change detection: a file modified externally since the
 		// context snapshot was assembled is rejected at read, write, and
-		// flush time. See TheoryOfStreamingApply,
-		// changes.TheoryOfInMemoryApply,
+		// flush time. The store is bound to the generator state (see
+		// changes.TheoryOfFileStoreBinding): generating from a
+		// rolled-back state rolls the pending modifications back with it.
+		// See TheoryOfStreamingApply, changes.TheoryOfInMemoryApply,
 		// changes.TheoryOfWriteConflictDetection and
 		// changes.TheoryOfDiskChangeDetection.
 		memStore := changes.NewMemoryStore(changes.NewRootStoreWithSnapshot(root, writeTimes, hashes))
@@ -734,8 +730,12 @@ func (Module) GenerateWithResultWithStats(
 		// yield's error component. Yields with a nil error are
 		// informational and do not set err. See TheoryOfLoopEvents.
 		for _, e := range loopRun(runCtx, RunOptions{
-			Generator:    generator,
-			InitialState: state,
+			Generator: generator,
+			// The initial state carries the file store binding: a
+			// generation from a rolled-back state rolls the pending
+			// modifications back with it, so the store and the state
+			// never diverge. See changes.TheoryOfFileStoreBinding.
+			InitialState: changes.BindFileStore(state, memStore),
 			Components:   comps.ComponentSet,
 			BlockHandler: blockHandler,
 			// Unknown-kind correction: the session's processable kinds
@@ -751,8 +751,13 @@ func (Module) GenerateWithResultWithStats(
 			HTTPClient: httpClient,
 			Command:    "codes",
 
+			// The per-attempt store rollback belongs to the state
+			// binding (changes.TheoryOfFileStoreBinding): each
+			// generation rolls the bound store back to its state's
+			// version, so a retry discards the failed attempt's
+			// pending changes without a store reset here. The hook
+			// only resets the timing window.
 			OnAttemptStart: func() {
-				memStore.Reset()
 				attemptStartTime = time.Now()
 			},
 

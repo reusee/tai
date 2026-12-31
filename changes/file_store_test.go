@@ -1422,3 +1422,53 @@ func makeBaseLines(n int) (oldLines, newLines []string) {
 	}
 	return
 }
+
+func TestStateWithFileStoreRollback(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	store := NewMemoryStore(NewRootStore(root))
+	state := NewStateWithFileStore(generators.NewPrompts("", nil), store)
+
+	// A pending write is discarded when the bound state is rolled back.
+	if err := store.WriteFile("a.go", []byte("pending"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReadFile("a.go"); err != nil || string(got) != "pending" {
+		t.Fatalf("pending write not visible before rollback: %q, %v", got, err)
+	}
+	bound, ok := generators.As[StateWithFileStore](state)
+	if !ok {
+		t.Fatal("expected the bound state to carry StateWithFileStore")
+	}
+	bound.Rollback()
+	if _, err := store.ReadFile("a.go"); !os.IsNotExist(err) {
+		t.Fatalf("pending write must be rolled back, got %v", err)
+	}
+
+	// A flushed write lives on disk and survives a rollback to an older
+	// state: the committed version clamps the rollback.
+	if err := store.WriteFile("b.go", []byte("flushed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	bound.Rollback()
+	got, err := store.ReadFile("b.go")
+	if err != nil || string(got) != "flushed" {
+		t.Fatalf("flushed write must survive rollback, got %q, %v", got, err)
+	}
+
+	// Pending writes after the flush are rolled back again.
+	if err := store.WriteFile("c.go", []byte("pending again"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bound.Rollback()
+	if _, err := store.ReadFile("c.go"); !os.IsNotExist(err) {
+		t.Fatalf("pending write after flush must be rolled back, got %v", err)
+	}
+}

@@ -532,11 +532,14 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 		prefetchedFutures = nil
 
 		// Attempt open: write the attempt structure node with the user
-		// prompts the attempt consumes and reset per-attempt state
-		// (e.g., MemoryStore.Reset). Only the generation's first
-		// attempt honors the parse-error correction path's skip;
-		// retries reset unconditionally. See TheoryOfLoopEvents and
-		// TheoryOfSessionTree.
+		// prompts the attempt consumes and notify the per-attempt hook
+		// (e.g., the attempt timer). The file store needs no reset
+		// here: generating from a state rolls the bound store back to
+		// that state's version (see
+		// changes.TheoryOfFileStoreBinding). Only the generation's
+		// first attempt honors the parse-error correction path's skip;
+		// retries call the hook unconditionally. See
+		// TheoryOfLoopEvents and TheoryOfSessionTree.
 		ls.writeAttemptNode()
 		if ls.opts.OnAttemptStart != nil && (!ls.skipOnAttemptStart || retry > 0) {
 			ls.opts.OnAttemptStart()
@@ -743,8 +746,10 @@ func (ls *loopState) runGeneration() (generationResult, error) {
 
 					// For change block apply errors, add specific
 					// guidance: the retry discards ALL change
-					// blocks from the failed attempt (OnAttemptStart
-					// resets the in-memory store below), so the
+					// blocks from the failed attempt (generating
+					// from the retry state rolls the bound file
+					// store back to that state's version, see
+					// changes.TheoryOfFileStoreBinding), so the
 					// model must re-emit every intended change
 					// block, correcting the one that failed.
 					// See TheoryOfLoops.
@@ -1607,7 +1612,10 @@ type RunOptions struct {
 	Command string
 
 	// OnAttemptStart is called before each attempt (including retries).
-	// Used to reset per-attempt state (e.g., MemoryStore.Reset).
+	// Used to reset per-attempt state (e.g., the attempt timer). The
+	// file store is not reset here: generating from a state rolls the
+	// file store bound to that state back to the state's version. See
+	// changes.TheoryOfFileStoreBinding.
 	OnAttemptStart func()
 
 	// OnAttemptSuccess is called after a successful attempt, before
@@ -1652,8 +1660,10 @@ type RunOptions struct {
 	// threshold is summarized (using Handoff if available) and the error
 	// context and the summary are appended as user content; output at or
 	// below the threshold retries verbatim from the pre-generation state
-	// with nothing appended. Either way the retry resets per-attempt
-	// state via OnAttemptStart (which resets the MemoryStore). Errors
+	// with nothing appended. Either way the retry discards the attempt's
+	// pending changes: generating from the retry state rolls the file
+	// store bound to that state back to the state's version (see
+	// changes.TheoryOfFileStoreBinding). Errors
 	// that occur before any content is output do not trigger retry. See
 	// TheoryOfLoops and TheoryOfHandoff.
 	RetryOnError bool

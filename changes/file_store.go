@@ -48,8 +48,9 @@ streaming, deferring disk writes until the round succeeds. This achieves two
 goals simultaneously: early error detection — a change block that fails to
 apply (invalid target, malformed code) stops generation immediately — and
 filesystem consistency on retry — when a round is retried (no completion
-block), the MemoryStore is reset, discarding all changes without touching
-the disk. Only after a round succeeds are the in-memory changes flushed to
+block), the MemoryStore rolls back with the generator state it is bound to
+(see TheoryOfFileStoreBinding), discarding all changes without touching the
+disk. Only after a round succeeds are the in-memory changes flushed to
 disk in a single batch, so the disk is never left in a partially modified
 state by an interrupted round. Subsequent change blocks targeting the same
 file within a round use the in-memory content as the base, not the disk
@@ -624,11 +625,23 @@ type diffOpKind byte
 // batch. Reset discards per-round cached modifications, restoring the store
 // to its initial state. Session originals are retained across Reset so that
 // Diffs always compares against the state before the first modification of
-// the session. See TheoryOfInMemoryApply.
+// the session. Each modification records a version in history, and a
+// generator state bound to the store carries a checkpoint into it, so
+// rolling the state back rolls the pending modifications back as well.
+// See TheoryOfInMemoryApply and TheoryOfFileStoreBinding.
 type MemoryStore struct {
 	underlying FileStore
 	files      map[string]*memoryFile
 	originals  map[string]*memoryFile
+	// history holds one snapshot of files per recorded version.
+	// memoryFile values are immutable, so a shallow copy of the map is
+	// a full snapshot. A bound state's checkpoint indexes this history.
+	// See TheoryOfFileStoreBinding.
+	history []map[string]*memoryFile
+	// committed is the checkpoint of the last Flush. A rollback never
+	// goes behind it: flushed changes live on disk and cannot be
+	// discarded. See TheoryOfFileStoreBinding.
+	committed FileStoreCheckpoint
 }
 
 // NewMemoryStore creates a MemoryStore that wraps the given underlying
@@ -636,11 +649,13 @@ type MemoryStore struct {
 // fall back to the underlying store. Flush commits all cached changes to
 // the underlying store. The session originals map is initialized empty so
 // the first modification of each path records the pre-session content.
+// The version history starts with the empty pending state.
 func NewMemoryStore(underlying FileStore) *MemoryStore {
 	return &MemoryStore{
 		underlying: underlying,
 		files:      make(map[string]*memoryFile),
 		originals:  make(map[string]*memoryFile),
+		history:    []map[string]*memoryFile{{}},
 	}
 }
 
@@ -661,6 +676,7 @@ func (s *MemoryStore) WriteFile(path string, content []byte, perm os.FileMode) e
 		return err
 	}
 	s.files[path] = &memoryFile{content: content, exists: true}
+	s.recordVersion()
 	return nil
 }
 
@@ -669,6 +685,7 @@ func (s *MemoryStore) Remove(path string) error {
 		return err
 	}
 	s.files[path] = &memoryFile{exists: false}
+	s.recordVersion()
 	return nil
 }
 
@@ -700,11 +717,15 @@ func (s *MemoryStore) Rename(oldPath, newPath string) error {
 	}
 	s.files[newPath] = &memoryFile{content: content, exists: true}
 	s.files[oldPath] = &memoryFile{exists: false}
+	s.recordVersion()
 	return nil
 }
 
 // Flush writes all cached file modifications to the underlying store,
-// committing the in-memory changes to disk in a single batch.
+// committing the in-memory changes to disk in a single batch. The pending
+// map is cleared afterwards and the resulting version is recorded as the
+// committed one: a later rollback never goes behind it, because the
+// flushed content now lives on disk. See TheoryOfFileStoreBinding.
 func (s *MemoryStore) Flush() error {
 	for path, mf := range s.files {
 		if !mf.exists {
@@ -717,6 +738,9 @@ func (s *MemoryStore) Flush() error {
 			}
 		}
 	}
+	s.files = make(map[string]*memoryFile)
+	s.recordVersion()
+	s.committed = s.Checkpoint()
 	return nil
 }
 
@@ -724,9 +748,13 @@ func (s *MemoryStore) Flush() error {
 // to its initial state. Session originals are intentionally retained: a
 // session spans multiple rounds (each OnRoundStart calls Reset), and Diffs
 // must compare against the state before the first modification of the whole
-// session, not the state before the current round. See TheoryOfInMemoryApply.
+// session, not the state before the current round. The cleared pending
+// map is recorded as a new version, so a state bound after Reset sees the
+// empty pending state. See TheoryOfInMemoryApply and
+// TheoryOfFileStoreBinding.
 func (s *MemoryStore) Reset() {
 	s.files = make(map[string]*memoryFile)
+	s.recordVersion()
 }
 
 // captureOriginal records the pre-session content of a path the first time

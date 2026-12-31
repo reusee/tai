@@ -41,6 +41,13 @@ func (Module) BuildGenerate(logger logs.Logger) BuildGenerate {
 		return func(cont Phase) Phase {
 			return func(ctx context.Context, state State) (Phase, State, error) {
 
+				// The state is the generation base: roll the file store
+				// bound to it back to the state's version. A retry that
+				// reuses an earlier state therefore also discards every
+				// change applied after that state.
+				// See changes.TheoryOfFileStoreBinding.
+				rollbackBoundFileStore(state)
+
 				state0 := state
 				spec := generator.Spec()
 
@@ -85,5 +92,21 @@ func (Module) BuildGenerate(logger logs.Logger) BuildGenerate {
 
 			}
 		}
+	}
+}
+
+// rollbackBoundFileStore rolls the file store bound to state back to the
+// state's version: generating from a state discards every change applied
+// after that state, so a retry that reuses an earlier state leaves no
+// pending change behind. The state is searched through its wrapper chain;
+// a state without a binding is left as it is. See
+// changes.TheoryOfFileStoreBinding.
+func rollbackBoundFileStore(state State) {
+	for state != nil {
+		if r, ok := state.(interface{ Rollback() }); ok {
+			r.Rollback()
+			return
+		}
+		state = state.Unwrap()
 	}
 }
