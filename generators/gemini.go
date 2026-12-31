@@ -603,6 +603,12 @@ backoff duration belongs to the Retrier value: the scope provider sets a
 meaningful delay, while a hand-built value without one retries without
 waiting — the shape tests want. Callers may override the initial backoff at
 the call site.
+
+A retried call whose result is a generator state discards the failed
+attempt: Do rolls the file store bound to the returned state back to that
+state's version before the next attempt, so a change block the failed
+attempt applied while streaming does not leak into the retry (see
+changes.TheoryOfFileStoreBinding).
 `
 
 // Retrier carries the retry dependencies — the logger and the interaction
@@ -634,7 +640,10 @@ func (Module) Retrier(
 // Do runs fn with retry and exponential backoff. The result type is
 // inferred from fn, so the method is called without explicit
 // instantiation. After exhausting all retries, ErrRetryable is stripped
-// from the returned error. See TheoryOfRetry.
+// from the returned error. When the result is a generator state, the
+// failed attempt is discarded: the file store bound to that state is
+// rolled back before the next attempt. See TheoryOfRetry and
+// changes.TheoryOfFileStoreBinding.
 func (r Retrier) Do[T any](
 	ctx context.Context,
 	fn func() (T, error),
@@ -662,6 +671,17 @@ func (r Retrier) Do[T any](
 			return
 		}
 		if isRetryable(err) {
+			// The failed attempt's state is discarded: the next attempt
+			// runs again from the original input state. Roll the file
+			// store bound to the returned state back to that state's
+			// version, so a change block the failed attempt applied
+			// while streaming is dropped instead of being re-applied by
+			// the retry. A result that is not a generator state (any
+			// other caller) leaves this a no-op. See TheoryOfRetry and
+			// changes.TheoryOfFileStoreBinding.
+			if state, ok := any(ret).(State); ok {
+				rollbackBoundFileStore(state)
+			}
 			delay := initialBackoff * time.Duration(1<<i)
 			r.logger.WarnContext(ctx, "retry",
 				"attempt", attempt,

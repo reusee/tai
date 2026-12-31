@@ -70,6 +70,56 @@ func TestRetrierSuccessOnRetry(t *testing.T) {
 	}
 }
 
+// rollbackRecordingState is a State wrapper that records the Rollback
+// calls the Retrier makes: a retryable failure inside Retrier.Do restarts
+// from the original input state, so the file store bound to the failed
+// attempt's state must be rolled back before the next attempt. See
+// TheoryOfRetry and changes.TheoryOfFileStoreBinding.
+type rollbackRecordingState struct {
+	State
+	rollbacks int
+}
+
+// Rollback records one rollback call. See TheoryOfRetry.
+func (r *rollbackRecordingState) Rollback() {
+	r.rollbacks++
+}
+
+// Unwrap exposes the embedded state so the rollback search walks the
+// wrapper chain as it does for every other State implementation.
+func (r *rollbackRecordingState) Unwrap() State {
+	return r.State
+}
+
+// TestRetrierRollsBackBoundStateOnRetry is the reproduction of the
+// generator-internal retry gap: a retryable failure inside Retrier.Do
+// restarts from the original input state, so the file store bound to the
+// failed attempt's state must roll back before the next attempt, or a
+// change the failed attempt applied leaks into the retry. See
+// TheoryOfRetry and changes.TheoryOfFileStoreBinding.
+func TestRetrierRollsBackBoundStateOnRetry(t *testing.T) {
+	state := &rollbackRecordingState{State: NewPrompts("", nil)}
+	calls := 0
+	retrier := Retrier{logger: discardLogger()}
+
+	_, err := retrier.Do(context.Background(), func() (State, error) {
+		calls++
+		if calls < 2 {
+			return state, errors.Join(errors.New("transient"), ErrRetryable)
+		}
+		return state, nil
+	}, 0)
+	if err != nil {
+		t.Fatalf("expected success on second attempt, got: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls, got %d", calls)
+	}
+	if state.rollbacks != 1 {
+		t.Fatalf("expected 1 rollback on the failed attempt, got %d", state.rollbacks)
+	}
+}
+
 func TestRetrierNonRetryableImmediateReturn(t *testing.T) {
 	calls := 0
 	testErr := errors.New("fatal error")

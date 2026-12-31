@@ -27,7 +27,10 @@ The generator phase owns the rollback: before it calls the generator, it
 rolls the bound store back to the version the input state carries.
 Generating from a state therefore discards every pending modification
 applied after that state, so a retry from the pre-attempt state discards
-the failed attempt's changes along with its output.
+the failed attempt's changes along with its output. A generator-internal
+retry takes the same rollback: Retrier.Do restarts a failed attempt from
+the original input state, so before the next attempt it rolls the store
+bound to the failed attempt's returned state back to that state's version.
 
 Flush is the commit to disk: it writes the pending modifications, clears
 the pending map, and records the resulting version as the committed one. A
