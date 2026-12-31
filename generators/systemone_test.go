@@ -20,9 +20,13 @@ import (
 )
 
 // newTestSystemOne builds a SystemOne generator for tests: the given HTTP
-// client, a discarding logger, no event recorder, and the given function
-// declarations as the request's questions.
+// client, a discarding logger, no event recorder, the given function
+// declarations as the request's questions, and a Retrier that retries
+// without waiting.
 func newTestSystemOne(spec Spec, client *http.Client, decls FuncDecls) SystemOne {
+	logger := logs.Logger{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
 	ret := SystemOne{
 		spec:   spec,
 		apiKey: "test-key",
@@ -34,15 +38,16 @@ func newTestSystemOne(spec Spec, client *http.Client, decls FuncDecls) SystemOne
 		})
 	}
 	ret.Logger = func() logs.Logger {
-		return logs.Logger{
-			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		}
+		return logger
 	}
 	ret.EventRecorder = func() EventRecorder {
 		return nil
 	}
 	ret.FuncDecls = func() FuncDecls {
 		return decls
+	}
+	ret.Retrier = func() Retrier {
+		return Retrier{logger: logger}
 	}
 	return ret
 }
@@ -183,6 +188,50 @@ func TestSystemOneGenerateBelowThreshold(t *testing.T) {
 				t.Fatalf("unexpected function call %#v", call)
 			}
 		}
+	}
+}
+
+// TestSystemOneRetriesRetryableStatus covers the retry wiring: an overloaded
+// response is retried inside Generate by Retrier.Do, and the second attempt
+// succeeds. See TheoryOfRetry.
+func TestSystemOneRetriesRetryableStatus(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(SystemOneResponse{
+			Model: "systemone-1.13.0",
+			Answers: map[string]SystemOneAnswer{
+				"lookup": {Type: "noul", Noul: new(0.9)},
+			},
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	gen := newTestSystemOne(Spec{
+		Model:   "systemone-latest",
+		BaseURL: server.URL + "/v1",
+	}, server.Client(), FuncDecls{
+		{Name: "lookup"},
+	})
+
+	state := NewPrompts("", []*Content{
+		{
+			Role:  RoleUser,
+			Parts: []Part{Text("hello")},
+		},
+	})
+	if _, err := gen.Generate(context.Background(), state, nil); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("server got %d request(s), want 2", calls)
 	}
 }
 

@@ -36,6 +36,7 @@ type OpenAI struct {
 	TapFlag              dscope.Inject[TapOpenAI]
 	FuncDecls            dscope.Inject[FuncDecls]
 	EventRecorder        dscope.Inject[EventRecorder]
+	Retrier              dscope.Inject[Retrier]
 }
 
 var _ Generator = new(OpenAI)
@@ -300,434 +301,448 @@ func (o *OpenAI) Generate(ctx context.Context, state State, options *GenerateOpt
 		}
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		o.Logger().WarnContext(ctx, "creating openai http request failed",
+	// Each attempt builds its own request with a fresh body reader: the
+	// reader is consumed by one send, so a retry needs a new one.
+	// Retrier.Do retries the transient faults the shared classification
+	// recognizes; the generate phase itself does not retry. See
+	// TheoryOfRetry and TheoryOfGenerateRetry.
+	ret, err = o.Retrier().Do(ctx, func() (newState State, err error) {
+		newState = ret
+
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
+		if err != nil {
+			o.Logger().WarnContext(ctx, "creating openai http request failed",
+				"model", o.spec.Model,
+				"url", url,
+				"error", err,
+			)
+			return newState, err
+		}
+		if o.spec.IsAzure != nil && *o.spec.IsAzure {
+			httpReq.Header.Set("api-key", o.apiKey)
+		} else {
+			httpReq.Header.Set("Authorization", "Bearer "+o.apiKey)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if !nonStreaming {
+			httpReq.Header.Set("Accept", "text/event-stream")
+		}
+
+		o.Logger().InfoContext(ctx, "sending openai request",
 			"model", o.spec.Model,
 			"url", url,
-			"error", err,
+			"stream", !nonStreaming,
+			"no_proxy", o.spec.NoProxy != nil && *o.spec.NoProxy,
+			"azure", o.spec.IsAzure != nil && *o.spec.IsAzure,
+			"body_bytes", len(bodyBytes),
 		)
-		return nil, err
-	}
-	if o.spec.IsAzure != nil && *o.spec.IsAzure {
-		httpReq.Header.Set("api-key", o.apiKey)
-	} else {
-		httpReq.Header.Set("Authorization", "Bearer "+o.apiKey)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if !nonStreaming {
-		httpReq.Header.Set("Accept", "text/event-stream")
-	}
 
-	o.Logger().InfoContext(ctx, "sending openai request",
-		"model", o.spec.Model,
-		"url", url,
-		"stream", !nonStreaming,
-		"no_proxy", o.spec.NoProxy != nil && *o.spec.NoProxy,
-		"azure", o.spec.IsAzure != nil && *o.spec.IsAzure,
-		"body_bytes", len(bodyBytes),
-	)
-
-	// Request timing: TotalDuration spans from sending the request to
-	// the end of the response, measured for both streaming and
-	// non-streaming requests, so every measured request reports a
-	// speed. TimeToFirstToken spans from sending the request to the
-	// arrival of the first streamed output content part (body text or
-	// reasoning thought); the non-streaming path never calls
-	// markFirstToken, so no ttft is reported there.
-	// See TheoryOfUsageTiming.
-	requestStarted := time.Now()
-	var firstTokenAt time.Time
-	markFirstToken := func(contents []*Content) {
-		if firstTokenAt.IsZero() {
-			for _, content := range contents {
-				if content != nil && len(content.Parts) > 0 {
-					firstTokenAt = time.Now()
-					break
+		// Request timing: TotalDuration spans from sending the request to
+		// the end of the response, measured for both streaming and
+		// non-streaming requests, so every measured request reports a
+		// speed. TimeToFirstToken spans from sending the request to the
+		// arrival of the first streamed output content part (body text or
+		// reasoning thought); the non-streaming path never calls
+		// markFirstToken, so no ttft is reported there.
+		// See TheoryOfUsageTiming.
+		requestStarted := time.Now()
+		var firstTokenAt time.Time
+		markFirstToken := func(contents []*Content) {
+			if firstTokenAt.IsZero() {
+				for _, content := range contents {
+					if content != nil && len(content.Parts) > 0 {
+						firstTokenAt = time.Now()
+						break
+					}
 				}
 			}
 		}
-	}
-	finalizeUsage := func(usage *Usage) {
-		if usage == nil {
-			return
-		}
-		usage.TotalDuration = time.Since(requestStarted)
-		if !firstTokenAt.IsZero() {
-			usage.TimeToFirstToken = firstTokenAt.Sub(requestStarted)
-		}
-	}
-
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		o.Logger().WarnContext(ctx, "openai request failed",
-			"model", o.spec.Model,
-			"url", url,
-			"error", err,
-		)
-		o.recordEvent("api_error", fmt.Sprintf("openai request failed: %v", err))
-		return ret, OpenAIError{
-			Err:     err,
-			Request: req,
-		}
-	}
-	defer resp.Body.Close()
-
-	o.Logger().InfoContext(ctx, "openai response status",
-		"model", o.spec.Model,
-		"status", resp.StatusCode,
-		"status_text", resp.Status,
-		"content_type", resp.Header.Get("Content-Type"),
-	)
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		statusMsg := fmt.Sprintf("openai http status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-		o.Logger().WarnContext(ctx, "openai http status",
-			"model", o.spec.Model,
-			"status", resp.StatusCode,
-			"body", strings.TrimSpace(string(body)),
-		)
-		var errResp ErrorResponse
-		// Check both unmarshal failure and nil Error field: some providers
-		// return valid JSON without an "error" field (e.g. {"message": "..."}),
-		// which would leave errResp.Error nil and cause a panic on the next
-		// line when setting HTTPStatusCode.
-		if err := json.Unmarshal(body, &errResp); err != nil || errResp.Error == nil {
-			err := fmt.Errorf("bad status: %d, body: %s", resp.StatusCode, string(body))
-			o.recordEvent("api_error", statusMsg)
-			if resp.StatusCode == http.StatusTooManyRequests {
-				return ret, errors.Join(err, ErrRetryable)
+		finalizeUsage := func(usage *Usage) {
+			if usage == nil {
+				return
 			}
-			return ret, OpenAIError{
+			usage.TotalDuration = time.Since(requestStarted)
+			if !firstTokenAt.IsZero() {
+				usage.TimeToFirstToken = firstTokenAt.Sub(requestStarted)
+			}
+		}
+
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			o.Logger().WarnContext(ctx, "openai request failed",
+				"model", o.spec.Model,
+				"url", url,
+				"error", err,
+			)
+			o.recordEvent("api_error", fmt.Sprintf("openai request failed: %v", err))
+			return newState, OpenAIError{
 				Err:     err,
 				Request: req,
 			}
 		}
+		defer resp.Body.Close()
 
-		errResp.Error.HTTPStatusCode = resp.StatusCode
-		o.recordEvent("api_error", statusMsg)
-		if resp.StatusCode == http.StatusTooManyRequests {
-			return ret, errors.Join(errResp.Error, ErrRetryable)
-		}
-		return ret, OpenAIError{
-			Err:     errResp.Error,
-			Request: req,
-		}
-	}
+		o.Logger().InfoContext(ctx, "openai response status",
+			"model", o.spec.Model,
+			"status", resp.StatusCode,
+			"status_text", resp.Status,
+			"content_type", resp.Header.Get("Content-Type"),
+		)
 
-	var lastUsage *OpenAIUsage
-	handleUsage := func(u *OpenAIUsage) {
-		if u != nil {
-			lastUsage = u
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			statusMsg := fmt.Sprintf("openai http status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			o.Logger().WarnContext(ctx, "openai http status",
+				"model", o.spec.Model,
+				"status", resp.StatusCode,
+				"body", strings.TrimSpace(string(body)),
+			)
+			var errResp ErrorResponse
+			// Check both unmarshal failure and nil Error field: some providers
+			// return valid JSON without an "error" field (e.g. {"message": "..."}),
+			// which would leave errResp.Error nil and cause a panic on the next
+			// line when setting HTTPStatusCode.
+			if err := json.Unmarshal(body, &errResp); err != nil || errResp.Error == nil {
+				err := fmt.Errorf("bad status: %d, body: %s", resp.StatusCode, string(body))
+				o.recordEvent("api_error", statusMsg)
+				if resp.StatusCode == http.StatusTooManyRequests {
+					return newState, errors.Join(err, ErrRetryable)
+				}
+				return newState, OpenAIError{
+					Err:     err,
+					Request: req,
+				}
+			}
+
+			errResp.Error.HTTPStatusCode = resp.StatusCode
+			o.recordEvent("api_error", statusMsg)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return newState, errors.Join(errResp.Error, ErrRetryable)
+			}
+			return newState, OpenAIError{
+				Err:     errResp.Error,
+				Request: req,
+			}
 		}
-	}
-	emitUsage := func() error {
-		if lastUsage == nil {
+
+		var lastUsage *OpenAIUsage
+		handleUsage := func(u *OpenAIUsage) {
+			if u != nil {
+				lastUsage = u
+			}
+		}
+		emitUsage := func() error {
+			if lastUsage == nil {
+				return nil
+			}
+			var usage Usage
+			usage.Prompt.TokenCount = lastUsage.PromptTokens
+			if lastUsage.PromptTokensDetails != nil {
+				usage.Prompt.TokenCountCached = lastUsage.PromptTokensDetails.CachedTokens
+			}
+			usage.Candidates.TokenCount = lastUsage.CompletionTokens
+			if lastUsage.CompletionTokensDetails != nil {
+				usage.Candidates.TokenCount -= lastUsage.CompletionTokensDetails.ReasoningTokens
+				usage.Thoughts.TokenCount = lastUsage.CompletionTokensDetails.ReasoningTokens
+			}
+			finalizeUsage(&usage)
+			o.Logger().InfoContext(ctx, "openai usage",
+				"model", o.spec.Model,
+				"prompt", usage.Prompt.TokenCount,
+				"cached", usage.Prompt.TokenCountCached,
+				"completion", usage.Candidates.TokenCount,
+				"thoughts", usage.Thoughts.TokenCount,
+				"total_duration", usage.TotalDuration,
+				"ttft", usage.TimeToFirstToken,
+			)
+			var err error
+			if newState, err = newState.AppendContent(&Content{
+				Role:  RoleLog,
+				Parts: []Part{usage},
+			}); err != nil {
+				return err
+			}
+			lastUsage = nil
 			return nil
 		}
-		var usage Usage
-		usage.Prompt.TokenCount = lastUsage.PromptTokens
-		if lastUsage.PromptTokensDetails != nil {
-			usage.Prompt.TokenCountCached = lastUsage.PromptTokensDetails.CachedTokens
-		}
-		usage.Candidates.TokenCount = lastUsage.CompletionTokens
-		if lastUsage.CompletionTokensDetails != nil {
-			usage.Candidates.TokenCount -= lastUsage.CompletionTokensDetails.ReasoningTokens
-			usage.Thoughts.TokenCount = lastUsage.CompletionTokensDetails.ReasoningTokens
-		}
-		finalizeUsage(&usage)
-		o.Logger().InfoContext(ctx, "openai usage",
-			"model", o.spec.Model,
-			"prompt", usage.Prompt.TokenCount,
-			"cached", usage.Prompt.TokenCountCached,
-			"completion", usage.Candidates.TokenCount,
-			"thoughts", usage.Thoughts.TokenCount,
-			"total_duration", usage.TotalDuration,
-			"ttft", usage.TimeToFirstToken,
-		)
-		var err error
-		if ret, err = ret.AppendContent(&Content{
-			Role:  RoleLog,
-			Parts: []Part{usage},
-		}); err != nil {
-			return err
-		}
-		lastUsage = nil
-		return nil
-	}
 
-	if nonStreaming {
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			o.Logger().WarnContext(ctx, "reading openai non-streaming response failed",
-				"model", o.spec.Model,
-				"error", err,
-			)
-			o.recordEvent("api_error", fmt.Sprintf("openai non-streaming response read failed: %v", err))
-			return ret, err
-		}
-		o.Logger().InfoContext(ctx, "openai non-streaming response received",
-			"model", o.spec.Model,
-			"body_bytes", len(body),
-		)
-		if o.Debug() {
-			o.Logger().InfoContext(ctx, "OpenAI response",
-				"body", string(body),
-			)
-		}
-		var response ChatCompletionResponse
-		if err := json.Unmarshal(body, &response); err != nil {
-			o.Logger().WarnContext(ctx, "unmarshalling openai non-streaming response failed",
-				"model", o.spec.Model,
-				"error", err,
-			)
-			o.recordEvent("api_error", fmt.Sprintf("openai non-streaming unmarshal failed: %v", err))
-			return ret, err
-		}
-		o.Logger().InfoContext(ctx, "openai non-streaming response parsed",
-			"model", o.spec.Model,
-			"choices", len(response.Choices),
-			"usage", response.Usage != nil,
-		)
-
-		if response.Usage != nil {
-			handleUsage(response.Usage)
-			if err := emitUsage(); err != nil {
-				return ret, err
-			}
-		}
-
-		if len(response.Choices) > 0 {
-			choice := response.Choices[0]
-			msg := choice.Message
-			role := Role(msg.Role)
-			if role == "" || role == RoleAssistant {
-				// An OpenAI-compatible provider may omit the role of a
-				// choice message, and a response message is always the
-				// model's. An empty role would break the state invariant
-				// checked by AppendContent. See
-				// TheoryOfGeminiResponseContent.
-				role = RoleModel
-			}
-			content := &Content{
-				Role: role,
-			}
-			reasoningContent := msg.ReasoningContent
-			if reasoningContent == "" {
-				reasoningContent = msg.Reasoning
-			}
-			if reasoningContent != "" {
-				content.Parts = append(content.Parts, Thought(reasoningContent))
-			}
-			if contentStr, ok := msg.Content.(string); ok && contentStr != "" {
-				content.Parts = append(content.Parts, Text(contentStr))
-			}
-			for _, call := range msg.ToolCalls {
-				var arguments map[string]any
-				if call.Function.Arguments != "" {
-					if err := json.Unmarshal([]byte(call.Function.Arguments), &arguments); err != nil {
-						o.Logger().WarnContext(ctx, "unmarshalling openai tool call arguments failed",
-							"model", o.spec.Model,
-							"call", call.Function.Name,
-							"error", err,
-						)
-						o.recordEvent("api_error", fmt.Sprintf("openai tool call arguments unmarshal failed: %v", err))
-						return ret, err
-					}
-				}
-				content.Parts = append(content.Parts, FuncCall{
-					ID:        call.ID,
-					Name:      call.Function.Name,
-					Arguments: arguments,
-				})
-			}
-			// A message that converts to no part carries no output; drop
-			// it rather than record an empty content unit. See
-			// TheoryOfGeminiResponseContent.
-			if len(content.Parts) > 0 {
-				if ret, err = ret.AppendContent(content); err != nil {
-					o.Logger().WarnContext(ctx, "appending openai content failed",
-						"model", o.spec.Model,
-						"role", string(content.Role),
-						"parts", len(content.Parts),
-						"error", err,
-					)
-					return ret, err
-				}
-			}
-
-			if choice.FinishReason != "" {
-				o.Logger().InfoContext(ctx, "openai finish reason",
-					"model", o.spec.Model,
-					"reason", choice.FinishReason,
-				)
-				if ret, err = ret.AppendContent(&Content{
-					Role: RoleLog,
-					Parts: []Part{
-						FinishReason(choice.FinishReason),
-					},
-				}); err != nil {
-					return ret, err
-				}
-				if choice.FinishReason == "error" {
-					o.Logger().WarnContext(ctx, "openai finish reason error",
-						"model", o.spec.Model,
-						"reason", choice.FinishReason,
-					)
-					o.recordEvent("api_error", fmt.Sprintf("openai finish reason: %s", choice.FinishReason))
-					return ret, errors.New(string(choice.FinishReason))
-				}
-			}
-		}
-
-	} else {
-		parser := new(OpenAIParser)
-		o.Logger().InfoContext(ctx, "openai streaming started",
-			"model", o.spec.Model,
-		)
-		finish := func() error {
-			if contents, err := parser.End(); err != nil {
-				o.Logger().WarnContext(ctx, "openai stream parse end failed",
+		if nonStreaming {
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				o.Logger().WarnContext(ctx, "reading openai non-streaming response failed",
 					"model", o.spec.Model,
 					"error", err,
 				)
-				o.recordEvent("api_error", fmt.Sprintf("openai stream parse failed: %v", err))
-				return err
-			} else {
-				markFirstToken(contents)
-				for _, content := range contents {
+				o.recordEvent("api_error", fmt.Sprintf("openai non-streaming response read failed: %v", err))
+				return newState, err
+			}
+			o.Logger().InfoContext(ctx, "openai non-streaming response received",
+				"model", o.spec.Model,
+				"body_bytes", len(body),
+			)
+			if o.Debug() {
+				o.Logger().InfoContext(ctx, "OpenAI response",
+					"body", string(body),
+				)
+			}
+			var response ChatCompletionResponse
+			if err := json.Unmarshal(body, &response); err != nil {
+				o.Logger().WarnContext(ctx, "unmarshalling openai non-streaming response failed",
+					"model", o.spec.Model,
+					"error", err,
+				)
+				o.recordEvent("api_error", fmt.Sprintf("openai non-streaming unmarshal failed: %v", err))
+				return newState, err
+			}
+			o.Logger().InfoContext(ctx, "openai non-streaming response parsed",
+				"model", o.spec.Model,
+				"choices", len(response.Choices),
+				"usage", response.Usage != nil,
+			)
+
+			if response.Usage != nil {
+				handleUsage(response.Usage)
+				if err := emitUsage(); err != nil {
+					return newState, err
+				}
+			}
+
+			if len(response.Choices) > 0 {
+				choice := response.Choices[0]
+				msg := choice.Message
+				role := Role(msg.Role)
+				if role == "" || role == RoleAssistant {
+					// An OpenAI-compatible provider may omit the role of a
+					// choice message, and a response message is always the
+					// model's. An empty role would break the state invariant
+					// checked by AppendContent. See
+					// TheoryOfGeminiResponseContent.
+					role = RoleModel
+				}
+				content := &Content{
+					Role: role,
+				}
+				reasoningContent := msg.ReasoningContent
+				if reasoningContent == "" {
+					reasoningContent = msg.Reasoning
+				}
+				if reasoningContent != "" {
+					content.Parts = append(content.Parts, Thought(reasoningContent))
+				}
+				if contentStr, ok := msg.Content.(string); ok && contentStr != "" {
+					content.Parts = append(content.Parts, Text(contentStr))
+				}
+				for _, call := range msg.ToolCalls {
+					var arguments map[string]any
+					if call.Function.Arguments != "" {
+						if err := json.Unmarshal([]byte(call.Function.Arguments), &arguments); err != nil {
+							o.Logger().WarnContext(ctx, "unmarshalling openai tool call arguments failed",
+								"model", o.spec.Model,
+								"call", call.Function.Name,
+								"error", err,
+							)
+							o.recordEvent("api_error", fmt.Sprintf("openai tool call arguments unmarshal failed: %v", err))
+							return newState, err
+						}
+					}
+					content.Parts = append(content.Parts, FuncCall{
+						ID:        call.ID,
+						Name:      call.Function.Name,
+						Arguments: arguments,
+					})
+				}
+				// A message that converts to no part carries no output; drop
+				// it rather than record an empty content unit. See
+				// TheoryOfGeminiResponseContent.
+				if len(content.Parts) > 0 {
+					if newState, err = newState.AppendContent(content); err != nil {
+						o.Logger().WarnContext(ctx, "appending openai content failed",
+							"model", o.spec.Model,
+							"role", string(content.Role),
+							"parts", len(content.Parts),
+							"error", err,
+						)
+						return newState, err
+					}
+				}
+
+				if choice.FinishReason != "" {
+					o.Logger().InfoContext(ctx, "openai finish reason",
+						"model", o.spec.Model,
+						"reason", choice.FinishReason,
+					)
+					if newState, err = newState.AppendContent(&Content{
+						Role: RoleLog,
+						Parts: []Part{
+							FinishReason(choice.FinishReason),
+						},
+					}); err != nil {
+						return newState, err
+					}
+					if choice.FinishReason == "error" {
+						o.Logger().WarnContext(ctx, "openai finish reason error",
+							"model", o.spec.Model,
+							"reason", choice.FinishReason,
+						)
+						o.recordEvent("api_error", fmt.Sprintf("openai finish reason: %s", choice.FinishReason))
+						return newState, errors.New(string(choice.FinishReason))
+					}
+				}
+			}
+
+		} else {
+			parser := new(OpenAIParser)
+			o.Logger().InfoContext(ctx, "openai streaming started",
+				"model", o.spec.Model,
+			)
+			finish := func() error {
+				if contents, err := parser.End(); err != nil {
+					o.Logger().WarnContext(ctx, "openai stream parse end failed",
+						"model", o.spec.Model,
+						"error", err,
+					)
+					o.recordEvent("api_error", fmt.Sprintf("openai stream parse failed: %v", err))
+					return err
+				} else {
+					markFirstToken(contents)
+					for _, content := range contents {
+						if o.Debug() {
+							o.Logger().InfoContext(ctx, "OpenAI content",
+								"details", content,
+							)
+						}
+						if newState, err = newState.AppendContent(content); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+
+			scanner := bufio.NewScanner(resp.Body)
+			scanner.Buffer(nil, 1<<20)
+			for scanner.Scan() {
+				line := scanner.Text()
+				if line == "" {
+					continue
+				}
+
+				if strings.HasPrefix(line, "data: [DONE]") {
+					o.Logger().DebugContext(ctx, "openai stream done marker received",
+						"model", o.spec.Model,
+					)
+					break
+				}
+
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := line[6:]
+
+				var streamResp ChatCompletionStreamResponse
+				if err := json.Unmarshal([]byte(data), &streamResp); err != nil {
+					o.Logger().WarnContext(ctx, "unmarshalling openai stream response failed",
+						"model", o.spec.Model,
+						"error", err,
+					)
+					o.recordEvent("api_error", fmt.Sprintf("openai stream unmarshal failed: %v", err))
+					return newState, fmt.Errorf("error unmarshalling stream response: %w", err)
+				}
+
+				if o.Debug() {
+					o.Logger().InfoContext(ctx, "OpenAI response",
+						"details", streamResp,
+					)
+				}
+
+				handleUsage(streamResp.Usage)
+
+				if len(streamResp.Choices) == 0 {
+					continue
+				}
+
+				newContents, err := parser.Input(streamResp.Choices[0].Delta)
+				if err != nil {
+					o.Logger().WarnContext(ctx, "parsing openai stream delta failed",
+						"model", o.spec.Model,
+						"error", err,
+					)
+					o.recordEvent("api_error", fmt.Sprintf("openai stream parse failed: %v", err))
+					return newState, err
+				}
+
+				markFirstToken(newContents)
+
+				for _, content := range newContents {
 					if o.Debug() {
 						o.Logger().InfoContext(ctx, "OpenAI content",
 							"details", content,
 						)
 					}
-					if ret, err = ret.AppendContent(content); err != nil {
-						return err
+					// Return newState to preserve partial state accumulated
+					// during streaming. Returning nil would discard content
+					// from previous successful AppendContent calls, losing
+					// all streamed content received before the error.
+					if newState, err = newState.AppendContent(content); err != nil {
+						o.Logger().WarnContext(ctx, "appending openai content failed",
+							"model", o.spec.Model,
+							"error", err,
+						)
+						return newState, err
 					}
 				}
-			}
-			return nil
-		}
 
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(nil, 1<<20)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if line == "" {
-				continue
-			}
-
-			if strings.HasPrefix(line, "data: [DONE]") {
-				o.Logger().DebugContext(ctx, "openai stream done marker received",
-					"model", o.spec.Model,
-				)
-				break
-			}
-
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := line[6:]
-
-			var streamResp ChatCompletionStreamResponse
-			if err := json.Unmarshal([]byte(data), &streamResp); err != nil {
-				o.Logger().WarnContext(ctx, "unmarshalling openai stream response failed",
-					"model", o.spec.Model,
-					"error", err,
-				)
-				o.recordEvent("api_error", fmt.Sprintf("openai stream unmarshal failed: %v", err))
-				return ret, fmt.Errorf("error unmarshalling stream response: %w", err)
-			}
-
-			if o.Debug() {
-				o.Logger().InfoContext(ctx, "OpenAI response",
-					"details", streamResp,
-				)
-			}
-
-			handleUsage(streamResp.Usage)
-
-			if len(streamResp.Choices) == 0 {
-				continue
-			}
-
-			newContents, err := parser.Input(streamResp.Choices[0].Delta)
-			if err != nil {
-				o.Logger().WarnContext(ctx, "parsing openai stream delta failed",
-					"model", o.spec.Model,
-					"error", err,
-				)
-				o.recordEvent("api_error", fmt.Sprintf("openai stream parse failed: %v", err))
-				return ret, err
-			}
-
-			markFirstToken(newContents)
-
-			for _, content := range newContents {
-				if o.Debug() {
-					o.Logger().InfoContext(ctx, "OpenAI content",
-						"details", content,
-					)
-				}
-				// Return ret to preserve partial state accumulated during
-				// streaming. Returning nil would discard content from
-				// previous successful AppendContent calls, losing all
-				// streamed content received before the error.
-				if ret, err = ret.AppendContent(content); err != nil {
-					o.Logger().WarnContext(ctx, "appending openai content failed",
-						"model", o.spec.Model,
-						"error", err,
-					)
-					return ret, err
-				}
-			}
-
-			if reason := streamResp.Choices[0].FinishReason; reason != "" {
-				o.Logger().InfoContext(ctx, "openai finish reason",
-					"model", o.spec.Model,
-					"reason", reason,
-				)
-				if err := finish(); err != nil {
-					return ret, err
-				}
-				if err := emitUsage(); err != nil {
-					return ret, err
-				}
-				if ret, err = ret.AppendContent(&Content{
-					Role: RoleLog,
-					Parts: []Part{
-						FinishReason(reason),
-					},
-				}); err != nil {
-					return ret, err
-				}
-				if reason == "error" {
-					o.Logger().WarnContext(ctx, "openai finish reason error",
+				if reason := streamResp.Choices[0].FinishReason; reason != "" {
+					o.Logger().InfoContext(ctx, "openai finish reason",
 						"model", o.spec.Model,
 						"reason", reason,
 					)
-					o.recordEvent("api_error", fmt.Sprintf("openai finish reason: %s", reason))
-					return ret, errors.New(string(reason))
+					if err := finish(); err != nil {
+						return newState, err
+					}
+					if err := emitUsage(); err != nil {
+						return newState, err
+					}
+					if newState, err = newState.AppendContent(&Content{
+						Role: RoleLog,
+						Parts: []Part{
+							FinishReason(reason),
+						},
+					}); err != nil {
+						return newState, err
+					}
+					if reason == "error" {
+						o.Logger().WarnContext(ctx, "openai finish reason error",
+							"model", o.spec.Model,
+							"reason", reason,
+						)
+						o.recordEvent("api_error", fmt.Sprintf("openai finish reason: %s", reason))
+						return newState, errors.New(string(reason))
+					}
 				}
+
+			}
+			if err := scanner.Err(); err != nil {
+				o.Logger().WarnContext(ctx, "reading openai stream failed",
+					"model", o.spec.Model,
+					"error", err,
+				)
+				o.recordEvent("api_error", fmt.Sprintf("openai stream read failed: %v", err))
+				return newState, fmt.Errorf("error reading stream: %w", err)
 			}
 
-		}
-		if err := scanner.Err(); err != nil {
-			o.Logger().WarnContext(ctx, "reading openai stream failed",
-				"model", o.spec.Model,
-				"error", err,
-			)
-			o.recordEvent("api_error", fmt.Sprintf("openai stream read failed: %v", err))
-			return ret, fmt.Errorf("error reading stream: %w", err)
+			if err := finish(); err != nil {
+				return newState, err
+			}
+			if err := emitUsage(); err != nil {
+				return newState, err
+			}
 		}
 
-		if err := finish(); err != nil {
-			return ret, err
-		}
-		if err := emitUsage(); err != nil {
-			return ret, err
-		}
+		return newState, nil
+	})
+	if err != nil {
+		return ret, err
 	}
 
 	if ret, err = ret.Flush(); err != nil {

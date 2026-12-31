@@ -75,13 +75,13 @@ A state without declared functions has nothing to ask and fails before the
 HTTP call: the protocol answers typed questions, so a missing question is a
 caller fault, not a transport fault.
 
-Rate limiting and server errors join ErrRetryable so the generate phase
-retries them. A transport fault arrives wrapped in DecisionsError, which
-unwraps to it, so the shared classifier still sees the network fault
-through the wrapper (see TheoryOfTransientTransportErrors). A rejected
-request carries the API's own error code, which names a safety block, and
-that message is the provider's report that phrase classification such as
-IsContextExceeded reads (see TheoryOfContextExceeded).
+Rate limiting and server errors join ErrRetryable so Retrier.Do retries them
+inside Generate (see TheoryOfRetry). A transport fault arrives wrapped in
+DecisionsError, which unwraps to it, so the shared classifier still sees the
+network fault through the wrapper (see TheoryOfTransientTransportErrors). A
+rejected request carries the API's own error code, which names a safety
+block, and that message is the provider's report that phrase classification
+such as IsContextExceeded reads (see TheoryOfContextExceeded).
 `
 
 // decisionsBaseURL is the Gemini Developer API root that serves the Decisions
@@ -204,6 +204,7 @@ type Decisions struct {
 	Logger        dscope.Inject[logs.Logger]
 	EventRecorder dscope.Inject[EventRecorder]
 	FuncDecls     dscope.Inject[FuncDecls]
+	Retrier       dscope.Inject[Retrier]
 }
 
 var _ Generator = Decisions{}
@@ -301,7 +302,22 @@ func (d Decisions) Generate(ctx context.Context, state State, options *GenerateO
 		"input_blocks", len(input),
 	)
 
-	response, duration, err := d.call(ctx, request)
+	// Retrier.Do retries a transient failure — a transport fault, a
+	// rate-limited or server-error status — with backoff. See TheoryOfRetry.
+	type callResult struct {
+		response *DecisionsResponse
+		duration time.Duration
+	}
+	result, err := d.Retrier().Do(ctx, func() (callResult, error) {
+		response, duration, err := d.call(ctx, request)
+		if err != nil {
+			return callResult{}, err
+		}
+		return callResult{
+			response: response,
+			duration: duration,
+		}, nil
+	})
 	if err != nil {
 		d.Logger().WarnContext(ctx, "decisions generate failed",
 			"name", d.spec.Name,
@@ -310,6 +326,7 @@ func (d Decisions) Generate(ctx context.Context, state State, options *GenerateO
 		)
 		return ret, err
 	}
+	response, duration := result.response, result.duration
 
 	if ret, err = decisionsApply(ret, response, names, duration); err != nil {
 		d.Logger().WarnContext(ctx, "recording decisions response failed",

@@ -2,57 +2,85 @@ package generators
 
 import (
 	"context"
-	"fmt"
-	"io"
-	"log/slog"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/reusee/tai/logs"
+	"github.com/reusee/dscope"
+	"github.com/reusee/tai/modes"
+	"github.com/reusee/tai/nets"
 )
 
-// transportFailGenerator fails its first request with a closed connection and
-// succeeds afterwards, so the phase's retry decision is observable.
-type transportFailGenerator struct {
-	calls int
+// flakyTransport fails the first round trip with a closed connection and
+// delegates every later one, so the generator's retry of a transport fault
+// is observable.
+type flakyTransport struct {
+	transport http.RoundTripper
+	calls     int
 }
 
-func (g *transportFailGenerator) Spec() Spec {
-	return Spec{Model: "fake"}
-}
-
-func (g *transportFailGenerator) CountTokens(string) (int, error) {
-	return 0, nil
-}
-
-func (g *transportFailGenerator) Generate(
-	ctx context.Context,
-	state State,
-	options *GenerateOptions,
-) (State, error) {
-	g.calls++
-	if g.calls == 1 {
-		return state, OpenAIError{Err: fmt.Errorf("post: %w", net.ErrClosed)}
+func (t *flakyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.calls++
+	if t.calls == 1 {
+		return nil, net.ErrClosed
 	}
-	return state, nil
+	return t.transport.RoundTrip(req)
 }
 
-// TestBuildGenerateRetriesTransientTransportError is the reproduction of the
-// dropped-connection failure: an OpenAI-protocol request has no internal
-// retry, so the phase is its only retry, and a marker-only test used to end
-// the run on the first closed connection. See TheoryOfGenerateRetry.
-func TestBuildGenerateRetriesTransientTransportError(t *testing.T) {
-	logger := logs.Logger{
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+// TestOpenAIRetriesTransientTransportError is the reproduction of the
+// dropped-connection failure: a closed connection is transient, so the
+// Retrier inside the generator sends the request again instead of ending
+// the run. See TheoryOfGenerateRetry and TheoryOfTransientTransportErrors.
+func TestOpenAIRetriesTransientTransportError(t *testing.T) {
+	response := ChatCompletionResponse{
+		Choices: []ChatCompletionChoice{
+			{
+				Message:      ChatCompletionMessage{Role: "assistant", Content: "ok"},
+				FinishReason: "stop",
+			},
+		},
 	}
-	generator := new(transportFailGenerator)
-	build := Module{}.BuildGenerate(logger)
-
-	_, _, err := build(generator, nil)(nil)(context.Background(), NewPrompts("", nil))
+	body, err := json.Marshal(response)
 	if err != nil {
-		t.Fatalf("a transient transport fault ended the phase: %v", err)
+		t.Fatal(err)
 	}
-	if generator.calls != 2 {
-		t.Fatalf("generator ran %d time(s), want 2", generator.calls)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	}))
+	defer server.Close()
+
+	transport := &flakyTransport{transport: server.Client().Transport}
+
+	newOpenAI := dscope.New(
+		modes.ForTest(t),
+		new(Module),
+	).Fork(
+		func() nets.HTTPClient {
+			return nets.HTTPClient{Client: &http.Client{Transport: transport}}
+		},
+		// Retry without real-time delay. See TheoryOfRetry.
+		func() Retrier {
+			return Retrier{logger: discardLogger()}
+		},
+	).Get[NewOpenAI]()
+	disableTools := true
+	openai := newOpenAI(Spec{
+		BaseURL:      server.URL,
+		Model:        "test-model",
+		DisableTools: &disableTools,
+	}, "test-key")
+
+	state := NewPrompts("", []*Content{
+		{Role: RoleUser, Parts: []Part{Text("hi")}},
+	})
+	if _, err := openai.Generate(context.Background(), state, &GenerateOptions{
+		NonStreaming: true,
+	}); err != nil {
+		t.Fatalf("a transient transport fault ended generation: %v", err)
+	}
+	if transport.calls != 2 {
+		t.Fatalf("transport ran %d time(s), want 2", transport.calls)
 	}
 }

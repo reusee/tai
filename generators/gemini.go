@@ -589,52 +589,59 @@ func (g Gemini) Generate(ctx context.Context, state State, options *GenerateOpti
 const TheoryOfRetry = `
 Retry with exponential backoff handles transient API failures — rate limits,
 server errors, and transport faults (see TheoryOfTransientTransportErrors) —
-by waiting progressively longer between attempts. After exhausting all
-retries, ErrRetryable is stripped from the returned error to break outer retry
-loops that would otherwise re-trigger indefinitely. The initial backoff
-duration is parameterized so tests can run without real-time delays while
-production callers use a meaningful delay.
+by waiting progressively longer between attempts. Every generator
+implementation wraps its API call in Retrier.Do (see TheoryOfGenerateRetry),
+so one retry mechanism serves every provider and no outer layer retries a
+request again. After exhausting all retries, ErrRetryable is stripped from
+the returned error, so an exhausted failure is not classified as retryable a
+second time.
 
 Retrier carries this logic as a Go 1.27 generic method: Do is generic over
 the result type, so one dscope-provided value serves every caller, and
-callers pass only the runtime values (context, the function, and the
-optional backoff).
+callers pass only the runtime values (context and the function). The initial
+backoff duration belongs to the Retrier value: the scope provider sets a
+meaningful delay, while a hand-built value without one retries without
+waiting — the shape tests want. Callers may override the initial backoff at
+the call site.
 `
 
 // Retrier carries the retry dependencies — the logger and the interaction
-// event recorder — bound from the dscope scope at provider resolution time.
-// Its Do method is generic over the result type, so the same retry logic
-// serves every caller; Gemini.Generate uses it with State. Callers pass
-// only the runtime values. See TheoryOfRetry.
+// event recorder — and the initial backoff duration, bound from the dscope
+// scope at provider resolution time. Its Do method is generic over the
+// result type, so the same retry logic serves every caller; every generator
+// implementation wraps its API call in Do. Callers pass only the runtime
+// values. See TheoryOfRetry.
 type Retrier struct {
-	logger        logs.Logger
-	eventRecorder EventRecorder
+	logger         logs.Logger
+	eventRecorder  EventRecorder
+	initialBackoff time.Duration
 }
 
-// Retrier provider: binds the logger and the interaction event recorder
-// from the dscope scope. See TheoryOfRetry and TheoryOfEventRecorder.
+// Retrier provider: binds the logger and the interaction event recorder from
+// the dscope scope, with a one-second initial backoff for production
+// retries. See TheoryOfRetry and TheoryOfEventRecorder.
 func (Module) Retrier(
 	logger logs.Logger,
 	eventRecorder EventRecorder,
 ) Retrier {
 	return Retrier{
-		logger:        logger,
-		eventRecorder: eventRecorder,
+		logger:         logger,
+		eventRecorder:  eventRecorder,
+		initialBackoff: time.Second,
 	}
 }
 
 // Do runs fn with retry and exponential backoff. The result type is
 // inferred from fn, so the method is called without explicit
 // instantiation. After exhausting all retries, ErrRetryable is stripped
-// from the returned error to break outer retry loops.
-// See TheoryOfRetry.
+// from the returned error. See TheoryOfRetry.
 func (r Retrier) Do[T any](
 	ctx context.Context,
 	fn func() (T, error),
 	backoff ...time.Duration,
 ) (ret T, err error) {
 	const maxRetries = 10
-	initialBackoff := time.Second
+	initialBackoff := r.initialBackoff
 	if len(backoff) > 0 {
 		initialBackoff = backoff[0]
 	}
@@ -688,10 +695,9 @@ func (r Retrier) Do[T any](
 		return ret, err
 	}
 
-	// All retries exhausted. Strip ErrRetryable from the returned error to
-	// prevent outer retry loops (e.g., BuildGenerate's for-loop in
-	// phases/generate.go) from re-triggering indefinitely.
-	// See TheoryOfGenerateRetry in phases/generate.go.
+	// All retries exhausted. Strip ErrRetryable from the returned error, so
+	// an exhausted failure is not classified as retryable a second time.
+	// See TheoryOfRetry.
 	if errors.Is(err, ErrRetryable) {
 		r.logger.WarnContext(ctx, "retries exhausted",
 			"attempts", maxRetries,

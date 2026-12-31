@@ -23,24 +23,10 @@ func (g *alwaysRetryableGenerator) Generate(ctx context.Context, state State, op
 	return nil, errors.Join(errors.New("no output"), ErrRetryable)
 }
 
-type retryThenSuccessGenerator struct {
-	calls     *int
-	succeedAt int
-}
-
-func (g *retryThenSuccessGenerator) Spec() Spec { return Spec{} }
-func (g *retryThenSuccessGenerator) CountTokens(string) (int, error) {
-	return 0, nil
-}
-func (g *retryThenSuccessGenerator) Generate(ctx context.Context, state State, options *GenerateOptions) (State, error) {
-	*g.calls++
-	if *g.calls >= g.succeedAt {
-		return state, nil
-	}
-	return nil, errors.Join(errors.New("no output"), ErrRetryable)
-}
-
-func TestBuildGenerateRetryLimit(t *testing.T) {
+func TestBuildGenerateDoesNotRetry(t *testing.T) {
+	// Retry belongs to the generator implementations, each wrapping its
+	// API call in Retrier.Do; the phase makes one Generate call, so a
+	// retryable error surfaces immediately. See TheoryOfGenerateRetry.
 	calls := 0
 	gen := &alwaysRetryableGenerator{calls: &calls}
 
@@ -54,34 +40,44 @@ func TestBuildGenerateRetryLimit(t *testing.T) {
 	).Get[BuildGenerate]()
 	phase := buildGenerate(gen, nil)(nil)
 
-	_, _, err := phase(context.Background(), NewPrompts("", nil))
+	_, state, err := phase(context.Background(), NewPrompts("", nil))
 	if err == nil {
-		t.Fatal("expected error after retry limit exhausted")
+		t.Fatal("expected error")
 	}
-	if calls != 3 {
-		t.Fatalf("expected 3 generate calls (maxRetries), got %d", calls)
+	if calls != 1 {
+		t.Fatalf("expected 1 generate call (no retry in the phase), got %d", calls)
+	}
+	if state == nil {
+		t.Fatal("expected non-nil state")
 	}
 }
 
-func TestBuildGenerateRetryThenSuccess(t *testing.T) {
-	calls := 0
-	gen := &retryThenSuccessGenerator{calls: &calls, succeedAt: 2}
+type succeedGenerator struct{}
 
+func (g *succeedGenerator) Spec() Spec { return Spec{} }
+func (g *succeedGenerator) CountTokens(string) (int, error) {
+	return 0, nil
+}
+func (g *succeedGenerator) Generate(ctx context.Context, state State, options *GenerateOptions) (State, error) {
+	return state, nil
+}
+
+func TestBuildGenerateSuccess(t *testing.T) {
 	buildGenerate := dscope.New(
 		modes.ForTest(t),
 		new(Module),
 	).Get[BuildGenerate]()
-	phase := buildGenerate(gen, nil)(nil)
+	phase := buildGenerate(new(succeedGenerator), nil)(nil)
 
-	nextPhase, _, err := phase(context.Background(), NewPrompts("", nil))
+	nextPhase, state, err := phase(context.Background(), NewPrompts("", nil))
 	if err != nil {
-		t.Fatalf("expected success on second attempt, got: %v", err)
+		t.Fatalf("expected success, got: %v", err)
 	}
 	if nextPhase != nil {
 		t.Fatal("expected nil next phase when cont is nil")
 	}
-	if calls != 2 {
-		t.Fatalf("expected 2 generate calls, got %d", calls)
+	if _, ok := state.(RedoCheckpoint); !ok {
+		t.Fatalf("expected a RedoCheckpoint, got %T", state)
 	}
 }
 
@@ -96,9 +92,9 @@ func (g *nonRetryableErrorGenerator) Generate(ctx context.Context, state State, 
 }
 
 func TestBuildGenerateNonRetryableErrorReturnsState(t *testing.T) {
-	// When generator.Generate returns a non-retryable error, the phase
-	// must return the input state (not nil) so that callers like loops.Run
-	// can pass a valid state to OnPhaseError.
+	// When generator.Generate returns an error, the phase must return the
+	// input state (not nil) so that callers like loops.Run can pass a valid
+	// state to OnPhaseError.
 	gen := &nonRetryableErrorGenerator{}
 
 	buildGenerate := dscope.New(
@@ -137,16 +133,7 @@ func (g *partialOutputGenerator) Generate(ctx context.Context, state State, opti
 	return newState, errors.New("stream error")
 }
 
-type retryablePartialOutputGenerator struct {
-	partialOutputGenerator
-}
-
-func (g *retryablePartialOutputGenerator) Generate(ctx context.Context, state State, options *GenerateOptions) (State, error) {
-	newState, err := g.partialOutputGenerator.Generate(ctx, state, options)
-	return newState, errors.Join(err, ErrRetryable)
-}
-
-func TestBuildGenerateNonRetryableErrorPreservesPartialOutput(t *testing.T) {
+func TestBuildGenerateErrorPreservesPartialOutput(t *testing.T) {
 	calls := 0
 	gen := &partialOutputGenerator{calls: &calls}
 
@@ -180,36 +167,5 @@ func TestBuildGenerateNonRetryableErrorPreservesPartialOutput(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("expected 1 call, got %d", calls)
-	}
-}
-
-func TestBuildGenerateRetryExhaustionPreservesPartialOutput(t *testing.T) {
-	calls := 0
-	gen := &retryablePartialOutputGenerator{
-		partialOutputGenerator: partialOutputGenerator{calls: &calls},
-	}
-	buildGenerate := dscope.New(
-		modes.ForTest(t),
-		new(Module),
-	).Get[BuildGenerate]()
-	phase := buildGenerate(gen, nil)(nil)
-
-	_, state, err := phase(context.Background(), NewPrompts("", nil))
-	if err == nil {
-		t.Fatal("expected error after retry exhaustion")
-	}
-	if calls != 3 {
-		t.Fatalf("expected 3 calls, got %d", calls)
-	}
-	found := false
-	for c := range state.Contents() {
-		for _, p := range c.Parts {
-			if text, ok := p.(Text); ok && strings.Contains(string(text), "partial output") {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Fatal("expected partial output in returned state after retry exhaustion")
 	}
 }

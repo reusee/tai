@@ -22,9 +22,13 @@ import (
 )
 
 // newTestDecisions builds a Decisions generator for tests: the given HTTP
-// client, a discarding logger, no event recorder, and the given function
-// declarations as the request's questions.
+// client, a discarding logger, no event recorder, the given function
+// declarations as the request's questions, and a Retrier that retries
+// without waiting.
 func newTestDecisions(spec Spec, client *http.Client, decls FuncDecls) Decisions {
+	logger := logs.Logger{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
 	ret := Decisions{
 		spec:   spec,
 		apiKey: "test-key",
@@ -36,15 +40,16 @@ func newTestDecisions(spec Spec, client *http.Client, decls FuncDecls) Decisions
 		})
 	}
 	ret.Logger = func() logs.Logger {
-		return logs.Logger{
-			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		}
+		return logger
 	}
 	ret.EventRecorder = func() EventRecorder {
 		return nil
 	}
 	ret.FuncDecls = func() FuncDecls {
 		return decls
+	}
+	ret.Retrier = func() Retrier {
+		return Retrier{logger: logger}
 	}
 	return ret
 }
@@ -250,14 +255,57 @@ func TestDecisionsGenerateMedia(t *testing.T) {
 	}
 }
 
-// TestDecisionsRetryableStatus covers the failure path: a server status joins
-// ErrRetryable, and the API's own error object reaches the report.
-// See TheoryOfDecisions.
+// TestDecisionsRetryableStatus covers the failure classification: a server
+// status joins ErrRetryable so Retrier.Do retries it, and the API's own
+// error object reaches the report. See TheoryOfDecisions.
 func TestDecisionsRetryableStatus(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		if _, err := w.Write([]byte(`{"error":{"code":"rate_limit","message":"slow down"}}`)); err != nil {
 			t.Errorf("write body: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	gen := newTestDecisions(Spec{
+		Model:   "gemini-decision-1",
+		BaseURL: server.URL,
+	}, server.Client(), FuncDecls{
+		{Name: "lookup"},
+	})
+
+	_, _, err := gen.call(context.Background(), DecisionsRequest{
+		Model: "gemini-decision-1",
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !errors.Is(err, ErrRetryable) {
+		t.Fatalf("expected a retryable error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "rate_limit") || !strings.Contains(err.Error(), "slow down") {
+		t.Fatalf("expected the API error object in the report, got %v", err)
+	}
+}
+
+// TestDecisionsRetriesRetryableStatus covers the retry wiring: a rate-limited
+// response is retried inside Generate by Retrier.Do, and the second attempt
+// succeeds. See TheoryOfRetry.
+func TestDecisionsRetriesRetryableStatus(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(DecisionsResponse{
+			Answers: map[string]DecisionsAnswer{
+				"lookup": {Type: "noul", Noul: new(0.9)},
+			},
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
 		}
 	}))
 	defer server.Close()
@@ -275,15 +323,11 @@ func TestDecisionsRetryableStatus(t *testing.T) {
 			Parts: []Part{Text("hello")},
 		},
 	})
-	_, err := gen.Generate(context.Background(), state, nil)
-	if err == nil {
-		t.Fatal("expected an error")
+	if _, err := gen.Generate(context.Background(), state, nil); err != nil {
+		t.Fatalf("generate: %v", err)
 	}
-	if !errors.Is(err, ErrRetryable) {
-		t.Fatalf("expected a retryable error, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "rate_limit") || !strings.Contains(err.Error(), "slow down") {
-		t.Fatalf("expected the API error object in the report, got %v", err)
+	if calls != 2 {
+		t.Fatalf("server got %d request(s), want 2", calls)
 	}
 }
 

@@ -61,8 +61,8 @@ The answers are appended as log content, so every probability and
 confidence stays visible without a second request. Usage maps the API
 counts onto the usage part: input tokens are the prompt count and output
 tokens are the generated count. Rate limiting and overload (429 and 529)
-join ErrRetryable, so the generate phase retries them like every other
-provider.
+join ErrRetryable, so Retrier.Do retries them like every other provider's
+transient failures (see TheoryOfRetry).
 `
 
 // systemOneSelectionThreshold is the noul value at or above which an answer
@@ -143,6 +143,13 @@ func (e SystemOneError) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap exposes the transport error, so the retry classifier reaches
+// the underlying network fault through the provider's wrapper. See
+// TheoryOfTransientTransportErrors.
+func (e SystemOneError) Unwrap() error {
+	return e.Err
+}
+
 // SystemOne is a Generator backed by a System One server: the TypeSafe
 // service by default, or an Ollama decision server selected by base_url.
 // See TheoryOfSystemOne.
@@ -155,6 +162,7 @@ type SystemOne struct {
 	Logger        dscope.Inject[logs.Logger]
 	EventRecorder dscope.Inject[EventRecorder]
 	FuncDecls     dscope.Inject[FuncDecls]
+	Retrier       dscope.Inject[Retrier]
 }
 
 var _ Generator = SystemOne{}
@@ -270,98 +278,123 @@ func (s SystemOne) Generate(ctx context.Context, state State, options *GenerateO
 		}
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
-	if err != nil {
-		s.Logger().WarnContext(ctx, "creating systemone http request failed",
-			"model", s.spec.Model,
-			"url", url,
-			"error", err,
-		)
-		return ret, err
+	// Each attempt builds its own request with a fresh body reader: the
+	// reader is consumed by one send, so a retry needs a new one.
+	// Retrier.Do retries the transient faults the shared classification
+	// recognizes; the generate phase itself does not retry. See
+	// TheoryOfRetry and TheoryOfGenerateRetry.
+	type callResult struct {
+		response *SystemOneResponse
+		duration time.Duration
 	}
-	// The local server needs no key, so the header goes out only with one.
-	// See TheoryOfSystemOne.
-	if s.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+s.apiKey)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	s.Logger().InfoContext(ctx, "sending systemone request",
-		"model", s.spec.Model,
-		"url", url,
-		"no_proxy", s.spec.NoProxy != nil && *s.spec.NoProxy,
-		"body_bytes", len(body),
-	)
-
-	// Request timing: TotalDuration spans from sending the request to the
-	// end of the response. The protocol streams nothing, so there is no
-	// time to first token. See TheoryOfUsageTiming.
-	requestStarted := time.Now()
-
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		s.Logger().WarnContext(ctx, "systemone request failed",
-			"model", s.spec.Model,
-			"url", url,
-			"error", err,
-		)
-		s.recordEvent("api_error", fmt.Sprintf("systemone request failed: %v", err))
-		return ret, SystemOneError{
-			Err:     err,
-			Request: request,
+	result, err := s.Retrier().Do(ctx, func() (callResult, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+		if err != nil {
+			s.Logger().WarnContext(ctx, "creating systemone http request failed",
+				"model", s.spec.Model,
+				"url", url,
+				"error", err,
+			)
+			return callResult{}, err
 		}
-	}
-	defer resp.Body.Close()
+		// The local server needs no key, so the header goes out only with one.
+		// See TheoryOfSystemOne.
+		if s.apiKey != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+s.apiKey)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
 
-	s.Logger().InfoContext(ctx, "systemone response status",
-		"model", s.spec.Model,
-		"status", resp.StatusCode,
-		"status_text", resp.Status,
-		"content_type", resp.Header.Get("Content-Type"),
-	)
-
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		s.Logger().WarnContext(ctx, "reading systemone response failed",
+		s.Logger().InfoContext(ctx, "sending systemone request",
 			"model", s.spec.Model,
-			"error", err,
+			"url", url,
+			"no_proxy", s.spec.NoProxy != nil && *s.spec.NoProxy,
+			"body_bytes", len(body),
 		)
-		s.recordEvent("api_error", fmt.Sprintf("systemone response read failed: %v", err))
-		return ret, err
-	}
 
-	if resp.StatusCode != http.StatusOK {
-		statusMsg := fmt.Sprintf("systemone http status %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
-		s.Logger().WarnContext(ctx, "systemone http status",
+		// Request timing: TotalDuration spans from sending the request to the
+		// end of the response. The protocol streams nothing, so there is no
+		// time to first token. See TheoryOfUsageTiming.
+		requestStarted := time.Now()
+
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			s.Logger().WarnContext(ctx, "systemone request failed",
+				"model", s.spec.Model,
+				"url", url,
+				"error", err,
+			)
+			s.recordEvent("api_error", fmt.Sprintf("systemone request failed: %v", err))
+			return callResult{}, SystemOneError{
+				Err:     err,
+				Request: request,
+			}
+		}
+		defer resp.Body.Close()
+
+		s.Logger().InfoContext(ctx, "systemone response status",
 			"model", s.spec.Model,
 			"status", resp.StatusCode,
-			"body", strings.TrimSpace(string(responseBody)),
+			"status_text", resp.Status,
+			"content_type", resp.Header.Get("Content-Type"),
 		)
-		s.recordEvent("api_error", statusMsg)
-		apiErr := SystemOneError{
-			Err:     fmt.Errorf("bad status: %d, body: %s", resp.StatusCode, strings.TrimSpace(string(responseBody))),
-			Request: request,
-		}
-		// Rate limiting (429) and overload (529) are transient faults:
-		// join ErrRetryable so the generate phase retries them.
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 529 {
-			return ret, errors.Join(apiErr, ErrRetryable)
-		}
-		return ret, apiErr
-	}
 
-	var response SystemOneResponse
-	if err := json.Unmarshal(responseBody, &response); err != nil {
-		s.Logger().WarnContext(ctx, "unmarshalling systemone response failed",
+		responseBody, err := io.ReadAll(resp.Body)
+		if err != nil {
+			s.Logger().WarnContext(ctx, "reading systemone response failed",
+				"model", s.spec.Model,
+				"error", err,
+			)
+			s.recordEvent("api_error", fmt.Sprintf("systemone response read failed: %v", err))
+			return callResult{}, err
+		}
+		duration := time.Since(requestStarted)
+
+		if resp.StatusCode != http.StatusOK {
+			statusMsg := fmt.Sprintf("systemone http status %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
+			s.Logger().WarnContext(ctx, "systemone http status",
+				"model", s.spec.Model,
+				"status", resp.StatusCode,
+				"body", strings.TrimSpace(string(responseBody)),
+			)
+			s.recordEvent("api_error", statusMsg)
+			apiErr := SystemOneError{
+				Err:     fmt.Errorf("bad status: %d, body: %s", resp.StatusCode, strings.TrimSpace(string(responseBody))),
+				Request: request,
+			}
+			// Rate limiting (429) and overload (529) are transient faults:
+			// join ErrRetryable so Retrier.Do retries them. See TheoryOfRetry.
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 529 {
+				return callResult{}, errors.Join(apiErr, ErrRetryable)
+			}
+			return callResult{}, apiErr
+		}
+
+		var response SystemOneResponse
+		if err := json.Unmarshal(responseBody, &response); err != nil {
+			s.Logger().WarnContext(ctx, "unmarshalling systemone response failed",
+				"model", s.spec.Model,
+				"error", err,
+			)
+			s.recordEvent("api_error", fmt.Sprintf("systemone response unmarshal failed: %v", err))
+			return callResult{}, SystemOneError{
+				Err:     err,
+				Request: request,
+			}
+		}
+
+		return callResult{
+			response: &response,
+			duration: duration,
+		}, nil
+	})
+	if err != nil {
+		s.Logger().WarnContext(ctx, "systemone generate failed",
 			"model", s.spec.Model,
 			"error", err,
 		)
-		s.recordEvent("api_error", fmt.Sprintf("systemone response unmarshal failed: %v", err))
-		return ret, SystemOneError{
-			Err:     err,
-			Request: request,
-		}
+		return ret, err
 	}
+	response := result.response
 
 	s.Logger().InfoContext(ctx, "systemone response received",
 		"model", response.Model,
@@ -372,7 +405,7 @@ func (s SystemOne) Generate(ctx context.Context, state State, options *GenerateO
 		var usage Usage
 		usage.Prompt.TokenCount = response.Usage.InputTokens
 		usage.Candidates.TokenCount = response.Usage.OutputTokens
-		usage.TotalDuration = time.Since(requestStarted)
+		usage.TotalDuration = result.duration
 		s.Logger().InfoContext(ctx, "systemone usage",
 			"model", response.Model,
 			"prompt", usage.Prompt.TokenCount,

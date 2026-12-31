@@ -36,7 +36,7 @@ func TestRetrierExhaustionStripsErrRetryable(t *testing.T) {
 		t.Fatalf("expected 10 calls (maxRetries), got %d", calls)
 	}
 	if errors.Is(err, ErrRetryable) {
-		t.Fatal("ErrRetryable must be stripped after exhaustion to prevent outer retry loops")
+		t.Fatal("ErrRetryable must be stripped after exhaustion, so an exhausted failure is not classified as retryable again")
 	}
 	if !strings.Contains(err.Error(), "retry exhausted") {
 		t.Fatalf("expected 'retry exhausted' in error message, got: %v", err)
