@@ -123,8 +123,12 @@ immutable tree, and one run owns exactly one tree.
   attempt that consumes it. The outline is always the current loop's
   subtree, rendered from the session root — the loop node for a
   continued run, the tree root for a fresh one — so each round's
-  feedback volume stays independent of the run's length and of other
-  loops' content. The idle handler's user input is queued as a user
+  feedback volume stays independent of other loops' content. The
+  outline is bounded: a loop whose subtree outgrows the outline size
+  limit keeps the session root and the newest top-level nodes whole
+  and names the count of the earlier nodes it left out, so a long
+  loop's repeated outline stays bounded while its recent record stays
+  visible. The idle handler's user input is queued as a user
   node (user author) under the next attempt node, extracted by
   content-count delta: only the delta is visible, not the handler's
   internal loop.
@@ -142,13 +146,21 @@ immutable tree, and one run owns exactly one tree.
   the whole goal's tree, runs and loops nested (see TheoryOfGoalRuns).
 `
 
+// maxSessionOutlineBytes bounds the session-tree outline appended to
+// every round-triggering feedback: a long loop's outline would otherwise
+// grow with every node the loop wrote, and each round's repeated copy
+// would cost more tokens. When the outline outgrows the limit, the newest
+// top-level nodes stay whole and the earlier ones are left out with a
+// note naming their count. See TheoryOfSessionTree.
+const maxSessionOutlineBytes = 4 << 10
+
 const SessionTreeSystemPrompt = `
 **Session Tree:**
 
 The session's history is an immutable tree: every user input, model
 response, summary, block, and block result is a node. The loop owns the
-tree; each round's feedback ends with its outline, so the whole
-session's structure stays visible.
+tree; each round's feedback ends with its outline, so the session's
+structure stays visible.
 
 **Rules:**
 - Every block parsed from the model output is recorded under that
@@ -524,19 +536,70 @@ func handoffInput(incompleteText string, tr *tree.Tree, parent string) string {
 	return outline + "\n" + incompleteText
 }
 
-// sessionOutline renders the session's outline: always the current
-// loop's subtree, from the session root — the loop node for a
-// continued run, the tree root for a fresh one — so each round's
-// feedback volume stays independent of the run's length and of other
-// loops' content. The preview cap of 120 runes lets a change block's
-// op, target, and file header line show in full, so the outline
-// carries the applied-changes detail of a per-block list. See
-// TheoryOfSessionTree.
+// sessionOutline renders the session's outline: the current loop's
+// subtree, from the session root — the loop node for a continued run,
+// the tree root for a fresh one — so each round's feedback volume stays
+// independent of other loops' content. The outline is bounded: when the
+// loop's subtree outgrows maxSessionOutlineBytes, the outline keeps the
+// session root line and the newest top-level nodes whole and names the
+// count of the earlier nodes it left out, so a long loop's repeated
+// outline stays bounded while its recent record stays visible. The
+// preview cap of 120 runes lets a change block's op, target, and file
+// header line show in full, so the outline carries the applied-changes
+// detail of a per-block list. See TheoryOfSessionTree.
 func sessionOutline(tr *tree.Tree, parent string) string {
 	if parent == "" {
 		parent = "root"
 	}
-	return tr.RenderSubtree(parent, 120)
+	full := tr.RenderSubtree(parent, 120)
+	if len(full) <= maxSessionOutlineBytes {
+		return full
+	}
+	root, ok := tr.Node(parent)
+	if !ok {
+		return full
+	}
+	header := full
+	if i := strings.IndexByte(full, '\n'); i >= 0 {
+		header = full[:i+1]
+	}
+	children := root.Children()
+	kept := make([]string, 0, len(children))
+	total := len(header)
+	omitted := 0
+	for i := len(children) - 1; i >= 0; i-- {
+		rendered := tr.RenderSubtree(children[i].Name, 120)
+		if total+len(rendered) > maxSessionOutlineBytes && len(kept) > 0 {
+			omitted = i + 1
+			break
+		}
+		total += len(rendered)
+		kept = append(kept, rendered)
+	}
+	var sb strings.Builder
+	sb.WriteString(header)
+	if omitted > 0 {
+		fmt.Fprintf(&sb, "  [... %d earlier node(s) omitted]\n", omitted)
+	}
+	for i := len(kept) - 1; i >= 0; i-- {
+		writeIndentedOutline(&sb, kept[i])
+	}
+	return sb.String()
+}
+
+// writeIndentedOutline writes one rendered subtree indented one level
+// under the session root line, the same indentation RenderSubtree gives
+// the root's children. See TheoryOfSessionTree.
+func writeIndentedOutline(sb *strings.Builder, text string) {
+	for len(text) > 0 {
+		line := text
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			line = text[:i+1]
+		}
+		sb.WriteString("  ")
+		sb.WriteString(line)
+		text = text[len(line):]
+	}
 }
 
 // SessionTreeContinuation continues one run's session tree: Tree is the

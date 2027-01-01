@@ -102,9 +102,33 @@ func TestRenderRecordQueryResultOmittedSessions(t *testing.T) {
 		!strings.Contains(omitted, "2 session(s) were left out") {
 		t.Fatalf("expected the omitted-session notice, got %q", omitted)
 	}
+	if !strings.Contains(omitted, "record id") {
+		t.Fatalf("an empty match with omitted sessions must point at the record id predicate, got %q", omitted)
+	}
 	complete := renderRecordQueryResult(&records.RecordQueryResult{})
 	if strings.Contains(complete, "session(s) were left out") {
 		t.Fatalf("a complete document must render no omitted-session notice, got %q", complete)
+	}
+}
+
+// TestRenderRecordQueryResultScalarValue verifies that a scalar result
+// carries its value without a misleading match count, and that the
+// omitted-session notice still reaches the reader. See
+// records.TheoryOfRecordQuery.
+func TestRenderRecordQueryResultScalarValue(t *testing.T) {
+	out := renderRecordQueryResult(&records.RecordQueryResult{
+		IsValue:         true,
+		Value:           "10",
+		OmittedSessions: 2764,
+	})
+	if strings.Contains(out, "match(es)") {
+		t.Fatalf("a scalar result must print no match count, got %q", out)
+	}
+	if !strings.Contains(out, "10") {
+		t.Fatalf("expected the scalar value, got %q", out)
+	}
+	if !strings.Contains(out, "2764 session(s) were left out") {
+		t.Fatalf("expected the omitted-session notice, got %q", out)
 	}
 }
 

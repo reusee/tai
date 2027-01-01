@@ -65,7 +65,9 @@ the primary defense and the rank statement is the second.
 A size cap bounds the map: one entry and the whole map carry a rune limit,
 because every entry costs system prompt tokens in every later session. The
 cap is a budget, not a subject filter: inside it the model writes what it
-judges worth carrying.
+judges worth carrying. The rendered section states the map's current rune
+count and a rejected batch names the overage, so the model can plan
+deletions instead of resending a batch that runs over the cap again.
 
 The entries form a map from a short name to a text, stored as JSON in
 .tai/self-prompt in the tai dir, so the file diffs well, the user reviews it
@@ -295,13 +297,15 @@ func load(dir pathutil.TaiDir) (Entries, error) {
 }
 
 // Render renders the entries as a system prompt section with the names in
-// sorted order, so equal maps produce byte-identical text. An entry whose
-// name fails the name pattern, or whose text carries an invisible character,
-// never reaches the system prompt: the file may be written by hand or by a
-// compromised session, and rendering such an entry would inject text the
-// user cannot review, or break a forged line out of its bullet. An empty
-// map, and a map left empty by that filter, renders nothing: a session
-// without visible entries pays no tokens. See TheoryOfSelfPrompt.
+// sorted order, so equal maps produce byte-identical text, and states the
+// map's current rune count so the model can plan deletions before a batch
+// runs over the cap. An entry whose name fails the name pattern, or whose
+// text carries an invisible character, never reaches the system prompt:
+// the file may be written by hand or by a compromised session, and
+// rendering such an entry would inject text the user cannot review, or
+// break a forged line out of its bullet. An empty map, and a map left
+// empty by that filter, renders nothing: a session without visible
+// entries pays no tokens. See TheoryOfSelfPrompt.
 func Render(entries Entries) string {
 	visible := make(Entries, len(entries))
 	for name, text := range entries {
@@ -318,6 +322,7 @@ func Render(entries Entries) string {
 	}
 	var sb strings.Builder
 	sb.WriteString(selfPromptSectionHeader)
+	fmt.Fprintf(&sb, "The map holds %d of %d runes.\n\n", visible.Size(), maxTotalRunes)
 	for _, name := range slices.Sorted(maps.Keys(visible)) {
 		sb.WriteString(renderEntry(name, visible[name]))
 	}
@@ -376,8 +381,8 @@ func Apply(dir pathutil.TaiDir, bs []blocks.Block, write bool) ([]Operation, err
 	}
 	if size := next.Size(); size > maxTotalRunes {
 		return nil, &RejectedError{Problems: []error{fmt.Errorf(
-			"the map would hold %d runes, over the %d-rune limit; delete entries or shorten their text",
-			size, maxTotalRunes,
+			"the map would hold %d runes, over the %d-rune limit by %d; delete entries or shorten their text",
+			size, maxTotalRunes, size-maxTotalRunes,
 		)}}
 	}
 	if write {

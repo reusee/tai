@@ -342,6 +342,36 @@ func (p *xpParser) advance() xpToken {
 	return t
 }
 
+// xpRecordIDEquality reports whether one comparison operand is the bare
+// @id attribute path and the other is a constant that parses as a record
+// id, and returns that id. Any other comparison yields false.
+// See TheoryOfRecordQuery.
+func xpRecordIDEquality(attrExpr, literalExpr xpathExpr) (int64, bool) {
+	path, ok := attrExpr.(*xpLocationPath)
+	if !ok || path.absolute || len(path.steps) != 1 {
+		return 0, false
+	}
+	step := path.steps[0]
+	if step.axis != xpAxisAttribute || step.test.kind != xpTestName ||
+		step.test.name != "id" || len(step.predicates) != 0 {
+		return 0, false
+	}
+	var text string
+	switch lit := literalExpr.(type) {
+	case *xpLiteral:
+		text = lit.value
+	case *xpNumberLiteral:
+		text = strconv.FormatFloat(lit.value, 'f', -1, 64)
+	default:
+		return 0, false
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 // parseXPath parses one XPath expression into its evaluation tree.
 func parseXPath(source string) (xpathExpr, error) {
 	tokens, err := lexXPath(source)
@@ -357,6 +387,45 @@ func parseXPath(source string) (xpathExpr, error) {
 		return nil, fmt.Errorf("unexpected %q at position %d", p.tok().text, p.tok().pos)
 	}
 	return expr, nil
+}
+
+// xpNamedRecordIDs returns the record ids the expression names in an
+// equality comparison against a record's id attribute, so the query load
+// reaches those records even when the budget window leaves them out.
+// See TheoryOfRecordQuery.
+func xpNamedRecordIDs(expr xpathExpr) []int64 {
+	var ids []int64
+	var walk func(xpathExpr)
+	walk = func(e xpathExpr) {
+		switch x := e.(type) {
+		case *xpBinary:
+			if x.op == "=" {
+				if id, ok := xpRecordIDEquality(x.left, x.right); ok {
+					ids = append(ids, id)
+				} else if id, ok := xpRecordIDEquality(x.right, x.left); ok {
+					ids = append(ids, id)
+				}
+			}
+			walk(x.left)
+			walk(x.right)
+		case *xpUnion:
+			for _, part := range x.parts {
+				walk(part)
+			}
+		case *xpFunctionCall:
+			for _, arg := range x.args {
+				walk(arg)
+			}
+		case *xpLocationPath:
+			for _, step := range x.steps {
+				for _, pred := range step.predicates {
+					walk(pred)
+				}
+			}
+		}
+	}
+	walk(expr)
+	return ids
 }
 
 func (p *xpParser) parseExpr() (xpathExpr, error) { return p.parseOr() }

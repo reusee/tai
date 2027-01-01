@@ -188,6 +188,17 @@ func TestRenderEntries(t *testing.T) {
 	}
 }
 
+// TestRenderStatesMapSize verifies that the rendered section states the
+// map's current rune count, so the model can plan deletions before a batch
+// runs over the cap. See TheoryOfSelfPrompt.
+func TestRenderStatesMapSize(t *testing.T) {
+	content := Render(Entries{"tone": "Write short sentences."})
+	want := fmt.Sprintf("The map holds %d of %d runes.", 4+len("Write short sentences."), maxTotalRunes)
+	if !strings.Contains(content, want) {
+		t.Fatalf("the rendered section must state the map size %q, got %q", want, content)
+	}
+}
+
 // TestRenderSkipsHiddenCharacters checks the render-time half of the
 // structural defense: an entry that reaches the file around the block path
 // never reaches the system prompt when its name breaks the name pattern or

@@ -672,6 +672,135 @@ func TestQueryRecordOversizedRecordOmitted(t *testing.T) {
 	})
 }
 
+// TestQueryRecordOversizedRecordDoesNotHideOlderRecords verifies that an
+// oversized session stays out of the document without ending the load:
+// the older sessions that fit the remaining budget still join it, so one
+// huge record cannot make the whole history unreachable. See
+// TheoryOfRecordDocuments.
+func TestQueryRecordOversizedRecordDoesNotHideOlderRecords(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("oldest")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "summary-1", tree.TypeSummary, tree.AuthorModel, "- short"); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		recorder.StartSession("huge")
+		tr = tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "model-1", tree.TypeModel, tree.AuthorModel,
+			strings.Repeat("x", 8<<10)); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		saved := recordDocumentLoadBudget
+		recordDocumentLoadBudget = 4 << 10
+		defer func() { recordDocumentLoadBudget = saved }()
+
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//record`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Command != "oldest" {
+			t.Fatalf("expected the older record to survive the oversized one, got %+v", result.Matches)
+		}
+		if result.OmittedSessions != 1 {
+			t.Fatalf("expected one omitted session, got %d", result.OmittedSessions)
+		}
+	})
+}
+
+// TestQueryRecordNamedRecordBeyondWindow verifies that a record the query
+// names by its id joins the document even when the load budget window
+// leaves it out, so a specific old session stays reachable however deep
+// the store grows. See TheoryOfRecordDocuments.
+func TestQueryRecordNamedRecordBeyondWindow(t *testing.T) {
+	withRecorder(t, true, func(recorder *Recorder) {
+		recorder.StartSession("target")
+		tr := tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "summary-1", tree.TypeSummary, tree.AuthorModel,
+			strings.Repeat("y", 1000)); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+		targetID, err := latestSessionID(recorder)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		recorder.StartSession("newer")
+		tr = tree.New().WithOpSink(recorder.Sink())
+		if _, err := tr.Write("root", "summary-2", tree.TypeSummary, tree.AuthorModel,
+			strings.Repeat("x", 3000)); err != nil {
+			t.Fatal(err)
+		}
+		recorder.EndSession(nil)
+
+		saved := recordDocumentLoadBudget
+		recordDocumentLoadBudget = 4 << 10
+		defer func() { recordDocumentLoadBudget = saved }()
+
+		// The budget window holds the newer record and leaves the older
+		// one out.
+		result, err := queryRecord(recorder, RecordQuery{XPath: `//record`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Command != "newer" {
+			t.Fatalf("expected only the newer record inside the budget, got %+v", result.Matches)
+		}
+		if result.OmittedSessions != 1 {
+			t.Fatalf("expected the older record to be omitted, got %d", result.OmittedSessions)
+		}
+
+		// Naming the older record loads it into the document.
+		result, err = queryRecord(recorder, RecordQuery{
+			XPath: fmt.Sprintf(`//record[@id='%d']//node`, targetID),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Matches) != 1 || result.Matches[0].Content != strings.Repeat("y", 1000) {
+			t.Fatalf("expected the named record's node, got %+v", result.Matches)
+		}
+		if result.OmittedSessions != 0 {
+			t.Fatalf("the named record must join the document, got %d omitted", result.OmittedSessions)
+		}
+	})
+}
+
+// TestXpNamedRecordIDs verifies that the record-id extraction reaches an
+// equality against a record's id attribute wherever the expression holds
+// it — a plain predicate, a disjunction, a union, a function argument — and
+// ignores every other comparison, so the load pins exactly the sessions the
+// query names. See TheoryOfRecordQuery.
+func TestXpNamedRecordIDs(t *testing.T) {
+	cases := []struct {
+		xpath string
+		want  []int64
+	}{
+		{`//record[@id='12']//node`, []int64{12}},
+		{`//record[@id=12]`, []int64{12}},
+		{`//record[@id='12' or @id='34']`, []int64{12, 34}},
+		{`//record[@id='12'] | //record[@id='34']`, []int64{12, 34}},
+		{`count(//record[@id='12'])`, []int64{12}},
+		{`//record[@id!='12']`, nil},
+		{`//record[@status='error']`, nil},
+		{`//node[@name='id']`, nil},
+	}
+	for _, c := range cases {
+		expr, err := parseXPath(c.xpath)
+		if err != nil {
+			t.Fatalf("parse %q: %v", c.xpath, err)
+		}
+		got := xpNamedRecordIDs(expr)
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%q: got %v, want %v", c.xpath, got, c.want)
+		}
+	}
+}
+
 // TestQueryRecordQueriesAreSerialized verifies that a query waits for the
 // recorder's query lock: several query-record blocks in one response are
 // prefetched at parse time, and serializing them keeps the memory of one

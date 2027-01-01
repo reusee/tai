@@ -85,15 +85,20 @@ func computeRecordQueryBlock(
 }
 
 // renderRecordQueryResult renders one query result for the model: a header
-// with the match count, one session header per session the matches belong
-// to, and one line per match — the document line for the document node, the
-// matched node's identity for a node element, the record line for a record
-// element, the text or attribute value otherwise — with the node content
-// indented below. Rendering is bounded in both directions, so one broad
-// query cannot flood the context. See records.TheoryOfRecordQuery.
+// with the match count, or the value label for a scalar expression, one
+// session header per session the matches belong to, and one line per match
+// — the document line for the document node, the matched node's identity
+// for a node element, the record line for a record element, the text or
+// attribute value otherwise — with the node content indented below.
+// Rendering is bounded in both directions, so one broad query cannot flood
+// the context. See records.TheoryOfRecordQuery.
 func renderRecordQueryResult(result *records.RecordQueryResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[record query result: %d match(es)]\n", len(result.Matches))
+	if result.IsValue {
+		b.WriteString("[record query result: value]\n")
+	} else {
+		fmt.Fprintf(&b, "[record query result: %d match(es)]\n", len(result.Matches))
+	}
 	if result.OmittedSessions > 0 {
 		fmt.Fprintf(&b, "the records document holds the most recent sessions that fit the query load budget; %d session(s) were left out\n",
 			result.OmittedSessions)
@@ -109,7 +114,11 @@ func renderRecordQueryResult(result *records.RecordQueryResult) string {
 		matches = matches[:maxRecordQueryRenderedNodes]
 	}
 	if len(matches) == 0 {
-		b.WriteString("no recorded node matched the xpath; check the expression against the document shape\n\n")
+		b.WriteString("no recorded node matched the xpath; check the expression against the document shape\n")
+		if result.OmittedSessions > 0 {
+			b.WriteString("a session the load budget left out is reachable one at a time: add a predicate on the record id, for example //record[@id='12']//node, and the load takes that session\n")
+		}
+		b.WriteString("\n")
 		return b.String()
 	}
 	header := make(map[int64]bool, len(matches))

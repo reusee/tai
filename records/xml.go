@@ -37,14 +37,18 @@ Record document theory:
   later sessions write their documents again. A store that refuses the
   upgrade still serves queries and operation recording.
 - The document is a bounded recent window: a query materializes record
-  documents most recent first until the record document load budget is
-  spent, and the sessions beyond it stay out of the document. No session
-  is exempt, the newest included: one oversized record must not cost the
-  query its memory bound. The count of the sessions left out travels back
-  with the document so the query result names it. The budget exists
-  because recorded sessions accumulate without limit: materializing every
+  documents most recent first while the record document load budget
+  allows, and the sessions the budget does not cover stay out of the
+  document. No session is exempt, the newest included: a record that does
+  not fit the remaining budget stays out without ending the load, so the
+  memory bound holds and the records older than an oversized one stay
+  reachable. The count of the sessions left out travels back with the
+  document so the query result names it. The budget exists because
+  recorded sessions accumulate without limit: materializing every
   document of a long-lived store exhausts the process's memory, and the
-  process ends with no error to show for it.
+  process ends with no error to show for it. A session the query names by
+  its id is the exception: the load takes that session regardless of the
+  budget, because the query stated which session it needs.
 - Queries run one at a time: several query-record blocks in one response
   cost the memory of one document, not one per block.
 - The document is a materialized view of the operation stream, not its
@@ -600,60 +604,83 @@ var recordDocumentLoadBudget int64 = 16 << 20
 
 // loadRecordsDocument assembles the conceptual records document: the
 // <records> root element holding stored <record> children, most recent
-// record first, stamped with document order. The load stops at the record
-// document load budget, so one query materializes a bounded recent window
-// instead of every recorded session; the count of the sessions left out
-// travels back with the document for the query result to name. No session
-// is exempt: an oversized record stays out too, so one session cannot
-// cost the query its memory bound. A stored document the query cannot
-// parse is an error naming the record, so a corrupt row never hides itself
-// by silently dropping out of the result. See TheoryOfRecordDocuments.
-func loadRecordsDocument(recorder *Recorder) (*xmlNode, int, error) {
+// record first, stamped with document order. The load takes the stored
+// records most recent first while the record document load budget
+// allows; a record the remaining budget does not cover stays out and
+// the load goes on to the older ones, so the memory bound holds and the
+// records before an oversized one stay reachable. A record the query
+// names by its id joins the document regardless of the budget: the
+// query stated which session it needs. The count of the sessions left
+// out travels back with the document for the query result to name. A
+// stored document the query cannot parse is an error naming the record,
+// so a corrupt row never hides itself by silently dropping out of the
+// result. See TheoryOfRecordDocuments.
+func loadRecordsDocument(recorder *Recorder, pinned []int64) (*xmlNode, int, error) {
 	var total int
 	if err := recorder.db.QueryRow(
 		`SELECT COUNT(*) FROM record_documents`).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	pinnedSet := make(map[int64]bool, len(pinned))
+	for _, id := range pinned {
+		pinnedSet[id] = true
+	}
+	// The size read is the stored byte length, so the budget compares
+	// against the bytes the document text holds, multi-byte content
+	// included; the documents themselves are fetched only for the rows
+	// the budget covers, so a store with huge records costs no more
+	// reads than the budget allows.
 	rows, err := recorder.db.Query(
-		`SELECT record_id, document FROM record_documents ORDER BY record_id DESC`)
+		`SELECT record_id, LENGTH(CAST(document AS BLOB)) FROM record_documents ORDER BY record_id DESC`)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
+	var ids []int64
+	var loaded int64
+	for rows.Next() {
+		var recordID, size int64
+		if err := rows.Scan(&recordID, &size); err != nil {
+			return nil, 0, err
+		}
+		// A record the remaining budget does not cover stays out — the
+		// newest included — and the scan goes on: one oversized session
+		// must not cost the query its memory bound or keep the older
+		// records out of the document. The omitted count reports it.
+		// A record the query names by its id is the exception: the query
+		// asked for that session, so it joins the document even when the
+		// budget would leave it out. See TheoryOfRecordDocuments.
+		if !pinnedSet[recordID] && loaded+size > recordDocumentLoadBudget {
+			continue
+		}
+		ids = append(ids, recordID)
+		loaded += size
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
 	doc := &xmlNode{kind: xmlDocument}
 	root := newXMLElement("records")
 	doc.appendChild(root)
-	var loaded int64
-	records := 0
-	for rows.Next() {
-		var recordID int64
+	for _, recordID := range ids {
 		var text string
-		if err := rows.Scan(&recordID, &text); err != nil {
+		if err := recorder.db.QueryRow(
+			`SELECT document FROM record_documents WHERE record_id = ?`, recordID,
+		).Scan(&text); err != nil {
 			return nil, 0, err
-		}
-		// A record the remaining budget does not cover stays out, the
-		// newest included: one oversized session must not cost the query
-		// its memory bound. The omitted count reports it. See
-		// TheoryOfRecordDocuments.
-		if loaded+int64(len(text)) > recordDocumentLoadBudget {
-			break
 		}
 		parsed, err := parseXMLDocument(text)
 		if err != nil {
 			return nil, 0, fmt.Errorf("record %d document: %v", recordID, err)
 		}
 		root.appendChild(parsed.children[0])
-		loaded += int64(len(text))
-		records++
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
 	}
 	assignDocumentOrder(doc)
 	// The count and the scan are separate statements: a recorder that
 	// inserts a record between them makes the loaded count outrun the
 	// earlier total, so the omitted count never goes below zero.
-	omitted := total - records
+	omitted := total - len(ids)
 	if omitted < 0 {
 		omitted = 0
 	}

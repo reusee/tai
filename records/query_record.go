@@ -16,7 +16,7 @@ import (
 // TheoryOfRecordXPath for the evaluator.
 const TheoryOfRecordQuery = `
 Record query theory:
-- A query is one XPath expression over the records document: the
+- A query is one XPath expression over the recorded sessions: the
   conceptual XML document whose <records> root holds one <record> element
   per recorded session and whose <node> elements nest each session's tree
   (see TheoryOfRecordDocuments). XPath replaces the structured filters:
@@ -26,11 +26,16 @@ Record query theory:
   replays an operation stream. Records converted from the operation stream
   when the database opened and records materialized when a session closed
   share one document, so the query cannot tell the two apart.
-- The query sees the window the load budget allows: the most recent
-  sessions. A result carries the count of the sessions the budget left
-  out, so the model knows the limit of what it has read. Queries run one
-  at a time: several query blocks in one response cost the memory of one
-  document, not one per block.
+- The query sees the window the load budget allows: the stored records
+  most recent first while the budget holds, where a record that does not
+  fit is left out without ending the load, so the memory bound holds and
+  the sessions older than an oversized one stay reachable. A result
+  carries the count of the sessions the budget left out, so the model
+  knows the limit of what it has read. Queries run one at a time: several
+  query blocks in one response cost the memory of one document, not one
+  per block. A query that names a session by its id reaches it: the load
+  takes that session regardless of the budget, so a specific session
+  stays reachable however deep the store grows.
 - A node-set result carries one match per selected node in document order —
   most recent session first — with the session metadata of the record that
   holds it; a scalar result (string, number, boolean) carries its value
@@ -54,27 +59,29 @@ Use the "query-record" kind to query the recorded interaction sessions. The bloc
 **The records document:**
 - <records> is the root. Its children are the <record> elements, most recent session first.
 - A <record> carries the session's metadata as attributes: id, command, command_line, start, end, status, error; an empty attribute is omitted. Its children are the session tree's top-level nodes.
-- A <node> is one session-tree node, nested under its parent node. It carries name, type, author, and time attributes; its text is the node's content, and the node's child nodes are nested inside it.
+- A <node> is one session-tree node, nested under its parent node. It carries name, type, author, and time attributes; its text is the node's content, and its child nodes are nested inside it.
+- A session the expression names by its id joins the document even when the load budget window leaves it out, so a specific session stays reachable however deep the store grows.
 
 **XPath subset:**
 - Location paths: step/step, /records/record, //node (descendant-or-self), ., .., @attr, @*.
 - Axes: child:: (default), attribute:: (@), descendant::, descendant-or-self:: (//), self::, parent:: (..), ancestor::, ancestor-or-self::, following-sibling::, preceding-sibling::.
 - Node tests: a name, *, text(), node().
 - Predicates: [expr], several per step.
-- Operators: = != < <= > >=, and, or, | (union).
+- Operators: = != < <= > >=, and, or, | (union; both operands must be node-sets).
 - Functions: last(), position(), count(nodes), contains(s, sub), starts-with(s, prefix), ends-with(s, suffix), string-length(s?), normalize-space(s?), string(x?), number(x?), boolean(x), not(x), true(), false(), name(nodes?), local-name(nodes?), concat(a, b, ...), lower-case(s), upper-case(s).
 - A predicate keeps a node when its value is true, or when its value is a number equal to the node's position: [1] keeps the first node of the axis result.
 
 **Examples:**
 - //record[@status='error'] - the sessions that failed.
 - //record[1]//node[@type='block::summary'] - the summary nodes of the most recent session.
+- //record[@id='12']//node[@type='message::user'] - the user input nodes of one session by id.
 - //node[contains(lower-case(.), 'widget')] - every node whose text mentions widget.
 - //node[@author='user' and @type='message::user']/text() - the text of the user input nodes.
 - count(//record) - the number of recorded sessions in the document.
 
 **Rules:**
 - The query reads the records document. Use it to learn what earlier sessions did — the errors they hit, the summaries they wrote, the changes they applied — and to read one session's details by its record id.
-- The document holds the most recent sessions that fit the query load budget. When sessions were left out, the result header names the count, and the query matches only what the document holds.
+- The document holds the most recent sessions that fit the query load budget; a session whose record alone exceeds the budget stays out, and the load goes on to older sessions that fit. Naming a session by its id overrides the window: that session joins the document even when the budget would leave it out. When sessions were left out, the result header names the count, and the query matches only what the document holds.
 - The block body is the xpath expression. An empty body or an invalid expression is fed back as an error in the next round.
 - Query results are NOT available in the current response: they arrive as user content at the start of the NEXT round.
 - Do NOT emit change blocks whose content depends on the query result: the results have not arrived yet.
@@ -177,7 +184,7 @@ func queryRecord(recorder *Recorder, query RecordQuery) (*RecordQueryResult, err
 	// the memory of two documents. See TheoryOfRecordQuery.
 	recorder.queryMu.Lock()
 	defer recorder.queryMu.Unlock()
-	doc, omitted, err := loadRecordsDocument(recorder)
+	doc, omitted, err := loadRecordsDocument(recorder, xpNamedRecordIDs(expr))
 	if err != nil {
 		return nil, err
 	}
