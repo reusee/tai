@@ -28,13 +28,12 @@ taiui session theory:
   drains the keys already queued in order and applies them before that
   render, so wheel and auto-repeat bursts do not produce one frame per
   queued key.
-- A quit does not abandon the work. When the Key callback quits the
-  session while Gen runs, the session waits for Gen to return — its
-  GenEnd call included — before it restores the terminal and stops the
-  Tty, and it draws the final state once more. The caller stops Gen
-  through its own cancellation; the session cannot stop the work, but
-  it withholds the teardown until the work has recorded what it
-  received.
+- A confirmed quit never waits for Gen to return. The caller's Key
+  callback cancels the work through its own cancellation path; block
+  processing may ignore cancellation, so waiting for Gen could hang the
+  exit. If Gen has already finished, the session collects its recovered
+  error; otherwise it draws the final state and restores the terminal
+  immediately. Partial recording after quit is best-effort.
 - A panic in Gen is recovered into the session error and reported
   through GenEnd (which is also called with nil on normal return), so
   the display stays up and the user can read the failure; the error is
@@ -127,10 +126,8 @@ func (s *Session) Run() error {
 	go ReadKeys(s.Tty, keyCh)
 
 	// genDone closes when the Gen goroutine returns, its GenEnd call
-	// included. A session without Gen closes it at once, so the quit
-	// path's wait never blocks. The wait is what lets the work record
-	// what it received before the terminal closes. See
-	// TheoryOfSession.
+	// included. The quit path collects an already-available error without
+	// waiting for work that may ignore cancellation. See TheoryOfSession.
 	var genDone chan struct{}
 	if s.Gen != nil {
 		genDone = make(chan struct{})
@@ -170,11 +167,15 @@ func (s *Session) Run() error {
 		select {
 		case key := <-keyCh:
 			if s.handleKeyBatch(keyCh, key) {
-				// The quit ends the session: wait for the work to finish
-				// recording, draw the final state once, and only then
-				// restore the terminal. See TheoryOfSession.
+				// A confirmed quit must not wait for arbitrary Gen work:
+				// block processing can ignore cancellation and hang here.
+				// If Gen has already finished, collect its error; otherwise
+				// return and let the caller's cancellation finish it.
 				if genDone != nil {
-					<-genDone
+					select {
+					case <-genDone:
+					default:
+					}
 				}
 				if s.Render != nil {
 					s.Render()

@@ -109,9 +109,9 @@ func (t *TUI) finishQuit() bool {
 	// TheoryOfTUIChatInput.
 	t.cancelChatInput()
 	// Cancel the run in flight: the generation stops at its next
-	// cancellation point, the loop records the attempt's already-received
-	// output, and taiui.Session waits for that record before the terminal
-	// closes. See TheoryOfTUIExit.
+	// cancellation point. The session does not wait for block processing,
+	// so a component that ignores cancellation cannot hang the exit.
+	// See TheoryOfTUIExit.
 	tuiRunCancel.cancelRun()
 	t.mu.Lock()
 	height := t.height

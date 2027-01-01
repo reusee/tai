@@ -110,25 +110,28 @@ func TestSessionLifecycleAndQuit(t *testing.T) {
 	}
 }
 
-// TestSessionWaitsForGenOnQuit pins the exit protocol: a quit waits for
-// the Gen goroutine — its GenEnd call included — before the session
-// returns and restores the terminal, so the work's record completes
-// before the display closes. See TheoryOfSession.
-func TestSessionWaitsForGenOnQuit(t *testing.T) {
+// TestSessionQuitDoesNotWaitForGen pins the exit protocol: a confirmed
+// quit returns even when Gen is still blocked in block processing. The
+// caller's cancellation is best-effort; the session must not hang on it.
+// See TheoryOfSession.
+func TestSessionQuitDoesNotWaitForGen(t *testing.T) {
 	ttyDev := &sessionTty{in: make(chan string, 4)}
-	genEnded := make(chan struct{})
+	genStarted := make(chan struct{})
+	releaseGen := make(chan struct{})
+	defer close(releaseGen)
 	sess := &Session{
 		Tty:    ttyDev,
 		Screen: NewTerminalScreen(ttyDev, 40, 10),
 		Update: make(chan struct{}, 1),
 		Key:    func(key string) bool { return key == "q" },
 		Gen: func() {
-			time.Sleep(20 * time.Millisecond)
+			close(genStarted)
+			<-releaseGen
 		},
-		GenEnd: func(error) { close(genEnded) },
 	}
 	done := make(chan error, 1)
 	go func() { done <- sess.Run() }()
+	<-genStarted
 	ttyDev.in <- "q"
 	select {
 	case err := <-done:
@@ -136,12 +139,7 @@ func TestSessionWaitsForGenOnQuit(t *testing.T) {
 			t.Fatalf("expected a clean quit, got %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for the session to quit")
-	}
-	select {
-	case <-genEnded:
-	default:
-		t.Fatal("the session returned before the generation finished recording")
+		t.Fatal("timeout waiting for the session to quit without Gen")
 	}
 }
 

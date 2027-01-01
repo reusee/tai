@@ -345,8 +345,8 @@ record.
 `
 
 const TheoryOfTUIExit = `
-Exit theory (cmd/tai): a confirmed quit ends the session without losing
-the record of the generation in flight.
+Exit theory (cmd/tai): a confirmed quit ends the session immediately;
+recording after the quit is best-effort.
 - Every run derives a cancellable context through the
   withTUICancellation decorator, which records the run's cancel
   function in one process-wide handle while the run is in flight; one
@@ -360,11 +360,12 @@ the record of the generation in flight.
   the quit never runs on after the user left. The registration consumes
   the latch, so only the run the quit interrupted is stopped. A quit
   that cancels an in-flight run does not latch.
-- taiui.Session then waits for the generation goroutine before it
-  restores the terminal (taiui.TheoryOfSession), so every write of the
-  run — the session tree, the recorder's session end — lands before
-  the display closes and runWithTUI restores the process streams.
-- The cancelled run ends through the loop's failed-attempt path: the
+- taiui.Session does not wait for the generation goroutine after a
+  confirmed quit (taiui.TheoryOfSession). Block processing can ignore
+  cancellation, so waiting would hang the exit. The terminal is restored
+  immediately; partial output and the session-end record already written
+  remain recorded.
+- When the cancelled run reaches the loop's failed-attempt path, the
   attempt's already-received output becomes a model node and a thoughts
   node under the attempt, so the record carries the partial output the
   model had produced (pipeline.TheoryOfRunCancellation). The display
@@ -1610,9 +1611,8 @@ func (t *TUI) Run(gen func()) error {
 	go t.tickBlockProcessing(stopTick)
 	err := sess.Run()
 	// A run that ended because the user quit is a normal exit: the quit
-	// path cancelled the generation, the loop recorded the attempt's
-	// already-received output, and the session closed. See
-	// TheoryOfTUIExit.
+	// path cancelled the generation and the session closed without
+	// waiting for block processing. See TheoryOfTUIExit.
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -1949,15 +1949,15 @@ func withTUIOutputObserver(run pipeline.Run, tui *TUI) pipeline.Run {
 
 // withTUICancellation makes every run cancellable from the display: the
 // run derives a cancellable context whose cancel function the quit path
-// invokes, so the session can end without losing the record of what the
-// model already produced. While the context is cancelled the recovery
-// steps that would extend the session are suppressed — the handoff
-// request, the retry loop, and the phase-error recovery hook — and the
-// terminal error is normalized to the cancellation, so a quit ends the
-// session as a clean exit instead of a failure. The partially produced
-// output is recorded by the loop's ordinary failed-attempt path; a goal
-// run stops at once (see pipeline.TheoryOfGoalCancellation). See
-// TheoryOfTUIExit and pipeline.TheoryOfRunCancellation.
+// invokes, so the session can end. While the context is cancelled the
+// recovery steps that would extend the session are suppressed — the
+// handoff request, the retry loop, and the phase-error recovery hook — and
+// the terminal error is normalized to the cancellation, so a quit ends
+// the session as a clean exit instead of a failure. When cancellation is
+// observed, the partially produced output is recorded by the loop's
+// ordinary failed-attempt path; a goal run stops at once (see
+// pipeline.TheoryOfGoalCancellation). See TheoryOfTUIExit and
+// pipeline.TheoryOfRunCancellation.
 func withTUICancellation(run pipeline.Run) pipeline.Run {
 	return func(ctx context.Context, opts pipeline.RunOptions, result *pipeline.Result) iter.Seq2[*tree.Tree, error] {
 		runCtx, cancel := context.WithCancel(ctx)
