@@ -34,6 +34,10 @@ taiui session theory:
   exit. If Gen has already finished, the session collects its recovered
   error; otherwise it draws the final state and restores the terminal
   immediately. Partial recording after quit is best-effort.
+- The exit path calls Tty.Drain before Tty.Stop. Drain wakes the
+  outstanding ReadKeys read; without it, a pending read can keep Stop
+  from completing on platforms where closing the tty does not interrupt
+  that read, so the session cannot exit.
 - A panic in Gen is recovered into the session error and reported
   through GenEnd (which is also called with nil on normal return), so
   the display stays up and the user can read the failure; the error is
@@ -112,8 +116,11 @@ func (s *Session) Err() error {
 func (s *Session) Run() error {
 	io.WriteString(s.Tty, CursorHideSequence)
 	defer func() {
+		// Drain wakes the pending ReadKeys read before Stop; Stop alone
+		// may not interrupt it on every tty backend. See TheoryOfSession.
+		_ = s.Tty.Drain()
 		io.WriteString(s.Tty, CursorRestoreSequence)
-		s.Tty.Stop()
+		_ = s.Tty.Stop()
 	}()
 	if s.Mouse {
 		io.WriteString(s.Tty, MouseEnableSequence)

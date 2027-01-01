@@ -10,14 +10,12 @@ import (
 	"github.com/gdamore/tcell/v3/tty"
 )
 
-// sessionTty is a minimal tty.Tty for Session tests: reads block on an
-// input channel like a terminal with no pending input, and writes are
-// recorded for sequence assertions.
 type sessionTty struct {
 	in      chan string
 	mu      sync.Mutex
 	written strings.Builder
 	stopped bool
+	drained bool
 }
 
 func (s *sessionTty) Start() error { return nil }
@@ -29,7 +27,12 @@ func (s *sessionTty) Stop() error {
 	return nil
 }
 
-func (s *sessionTty) Drain() error             { return nil }
+func (s *sessionTty) Drain() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drained = true
+	return nil
+}
 func (s *sessionTty) NotifyResize(chan<- bool) {}
 func (s *sessionTty) Close() error             { return nil }
 
@@ -110,10 +113,6 @@ func TestSessionLifecycleAndQuit(t *testing.T) {
 	}
 }
 
-// TestSessionQuitDoesNotWaitForGen pins the exit protocol: a confirmed
-// quit returns even when Gen is still blocked in block processing. The
-// caller's cancellation is best-effort; the session must not hang on it.
-// See TheoryOfSession.
 func TestSessionQuitDoesNotWaitForGen(t *testing.T) {
 	ttyDev := &sessionTty{in: make(chan string, 4)}
 	genStarted := make(chan struct{})
@@ -140,6 +139,13 @@ func TestSessionQuitDoesNotWaitForGen(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timeout waiting for the session to quit without Gen")
+	}
+
+	ttyDev.mu.Lock()
+	drained := ttyDev.drained
+	ttyDev.mu.Unlock()
+	if !drained {
+		t.Fatal("expected the tty to be drained before stop")
 	}
 }
 
