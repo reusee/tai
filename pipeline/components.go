@@ -90,16 +90,16 @@ explicit unavailability error part rather than being silently ignored,
 touching the disabled-blocks philosophy (see
 components.TheoryOfDisabledBlocks).
 
-The query-record component answers the model's XPath queries over the
-recorded interaction sessions — one expression per block, evaluated over
-the conceptual records document — and feeds the result back as user
-content for the next generation. It is read-only context fetching like
-go-src and ingest, so it also declares a per-block Compute; the document
-shape, the XPath subset, and the result rendering are
+The query-record component answers the model's read-only SQLite SELECT
+queries over the recorded interaction sessions — one statement per block,
+evaluated over sessions, tree_ops, and record_trees — and feeds the generic
+column and row result back as user content for the next generation. It is
+read-only context fetching like go-src and ingest, so it also declares a
+per-block Compute; the schema, JSONB shape, and result rendering are
 records.TheoryOfRecordQuery's.
 
-The assistant component is the conditional one: it joins the set only when
-an assistant model is configured (flags.AssistantModel), because an unset
+The assistant component is the conditional one: it joins the set only when an
+assistant model is configured (flags.AssistantModel), because an unset
 model would teach a kind the loop cannot run. A configured model lets the
 session's model ask one-shot questions to a second model that compensates
 the world knowledge a small main model lacks; the response text, thoughts
@@ -428,13 +428,13 @@ func (Module) CodesComponents(
 	// blocks.TheoryOfIngestBlocks, and TheoryOfCodesComponents.
 	comps = append(comps, NewIngestComponent(lspHandler))
 
-	// Query-record component: answers the model's XPath queries over the
-	// records document — one expression per block — and feeds the result
-	// back as user content for the next generation. Read-only context
-	// fetching like go-src and ingest, so the generation loop prefetches
-	// the query at parse time. The document shape, the XPath subset, and
-	// the result rendering are records.TheoryOfRecordQuery's. See
-	// TheoryOfCodesComponents and components.TheoryOfReadOnlyPrefetch.
+	// Query-record component: answers the model's read-only SQLite SELECT
+	// statements over sessions, tree_ops, and record_trees — one statement
+	// per block — and feeds the generic result back as user content for the
+	// next generation. Read-only context fetching like go-src and ingest,
+	// so the generation loop prefetches the query at parse time. The schema,
+	// JSONB shape, and result rendering are records.TheoryOfRecordQuery's.
+	// See TheoryOfCodesComponents and components.TheoryOfReadOnlyPrefetch.
 	comps = append(comps, NewQueryRecordComponent(queryRecord))
 
 	// Assistant component: the model asks one-shot questions to the
@@ -459,9 +459,9 @@ func (Module) CodesComponents(
 	// components.CommonComponents so that shell and continue
 	// configuration is shared across all generation commands. Shell
 	// processing is enabled by the shell flag or by a configured command
-	// allowlist, which is the user's own decision to let the model run
-	// the listed commands; the component carries the matching policy
-	// prompt. The continue component stays available: continue blocks
+	// allowlist, which is the user's own decision to let the model run the
+	// listed commands; the component carries the matching policy prompt.
+	// The continue component stays available: continue blocks
 	// remain the model's way of prompting the next round's user input.
 	// See TheoryOfCommonComponents and blocks.TheoryOfShellAllowlist.
 	comps = append(comps, components.CommonComponents(bool(flagShell), allowedShellCommands)...)

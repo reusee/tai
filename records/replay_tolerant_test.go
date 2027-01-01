@@ -45,8 +45,8 @@ func TestLoadSessionTreeRendersAnInconsistentStream(t *testing.T) {
 	}
 }
 
-// TestRecordQueryToleratesAnInconsistentStream verifies that the query and
-// the global search reach the matches of a record whose stream holds an
+// TestRecordQueryToleratesAnInconsistentStream verifies that the SQL query
+// and the global search reach the matches of a record whose stream holds an
 // operation the tree cannot apply: skipping the record would hide recorded
 // data, the same failure the viewer reported. See
 // tree.TheoryOfReplayTolerance and TheoryOfGlobalRecordSearch.
@@ -62,12 +62,21 @@ func TestRecordQueryToleratesAnInconsistentStream(t *testing.T) {
 	sink(tree.Op{Kind: tree.OpWrite, Parent: "root", Name: "model-1", Type: tree.TypeModel, Author: tree.AuthorModel, Content: "also find me"})
 	rec.EndSession(nil)
 
-	result, err := queryRecord(rec, RecordQuery{XPath: `//node[contains(text(), 'find me')]`})
+	result, err := queryRecord(rec, RecordQuery{SQL: `
+WITH RECURSIVE walk(record_id, node) AS (
+    SELECT record_id, json_extract(tree_json, '$.root') FROM record_trees
+    UNION ALL
+    SELECT w.record_id, child.value
+    FROM walk w, json_each(w.node, '$.children') AS child
+)
+SELECT json_extract(w.node, '$.content')
+FROM walk w
+WHERE json_extract(w.node, '$.content') LIKE '%find me%'`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Matches) != 2 {
-		t.Fatalf("expected the query to reach both matching nodes, got %d", len(result.Matches))
+	if len(result.Rows) != 2 {
+		t.Fatalf("expected the query to reach both matching nodes, got %d", len(result.Rows))
 	}
 	matches, err := searchRecordNodes(rec, "find me")
 	if err != nil {

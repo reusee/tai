@@ -190,8 +190,7 @@ func SearchRecordTree(sessionID int64, tr *tree.Tree, keyword string) []RecordSe
 // backslash inside a quoted literal. SQLite's LOWER folds ASCII only, while
 // replay applies Go's Unicode case folding. Keeping every non-ASCII operation
 // as a candidate prevents that difference from hiding a match; the replayed
-// node filter remains decisive. The xpath record query reads the record
-// documents and does not use this predicate (TheoryOfRecordDocuments).
+// node filter remains decisive.
 // See TheoryOfGlobalRecordSearch.
 const keywordFilterSQL = `(LOWER(o.name) LIKE ? ESCAPE CHAR(92)
         OR LOWER(o.type) LIKE ? ESCAPE CHAR(92)

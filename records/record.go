@@ -61,10 +61,13 @@ Storage layout: a single sqlite file (tai-tree.db) in the user config
 directory, using WAL journal mode and a busy timeout so multiple tai
 processes can append concurrently. Three tables: sessions (one row per
 recording lifetime), tree_ops (the ordered operation stream: kind,
-parent, name, type, author, content, time), and record_documents (one XML
-document per recorded session, the query surface; see
-TheoryOfRecordDocuments). The default database path is overridable via
-the DBPath provider (tests use a temporary directory).
+parent, name, type, author, content, time), and record_trees (one current
+session tree per recorded session as SQLite JSONB, the SQL query surface;
+see TheoryOfRecordTrees). Opening an existing database converts its
+legacy record document rows into record_trees before any query reads
+them; a conversion failure leaves the legacy rows untouched. The default
+database path is overridable via the DBPath provider (tests use a
+temporary directory).
 
 Recording is enabled by default. The -no-record flag or the "record"
 config path set to false disables it; -record turns it back on, overriding
@@ -172,14 +175,6 @@ func (e Enabled) HandleConfig(path string, values []*cue.Value) (any, error) {
 	return configs.DecodeConfig[Enabled](values)
 }
 
-// Recorder writes the session tree's operation stream into the sqlite
-// database. A session spans one recording lifetime — one generation run,
-// or one goal run spanning its loops — and the tree's operations are
-// written in application order; the tree the analysis sees is
-// reconstructed with tree.Replay. The session's row is written with the
-// first operation, so a run without operations leaves no row, and a write
-// outside StartSession and EndSession records nothing. See
-// TheoryOfInteractionRecording and TheoryOfRecordedSessionLazyStart.
 type Recorder struct {
 	db          *sql.DB
 	commandLine string
@@ -196,12 +191,6 @@ type Recorder struct {
 	started   bool
 	command   string
 	startedAt time.Time
-
-	// queryMu serializes record-document queries, so several
-	// query-record blocks in one response materialize the records
-	// document one at a time instead of each at once. See
-	// TheoryOfRecordDocuments.
-	queryMu sync.Mutex
 }
 
 const schema = `
@@ -228,77 +217,22 @@ CREATE TABLE IF NOT EXISTS tree_ops (
 );
 CREATE INDEX IF NOT EXISTS idx_tree_ops_session ON tree_ops(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tree_ops_user ON tree_ops(type, author, session_id, seq);
-CREATE TABLE IF NOT EXISTS record_documents (
+CREATE TABLE IF NOT EXISTS record_trees (
     record_id INTEGER PRIMARY KEY,
     op_count INTEGER NOT NULL,
-    document TEXT NOT NULL
+    tree_json JSONB NOT NULL
 );
 `
 
-// hasOpCountColumn reports whether record_documents carries the op_count
-// column, the mark of a store written by the current build. See
-// TheoryOfRecordDocuments.
-func hasOpCountColumn(db *sql.DB) (bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(record_documents)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid, notNull, pk int
-		var name, typ string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			return false, err
-		}
-		if name == "op_count" {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-// migrateRecordDocuments upgrades a record_documents table an earlier
-// build created: CREATE TABLE IF NOT EXISTS leaves an existing table in
-// its old shape, so the op_count column the store writes must be added,
-// or every write fails silently and the store freezes at the upgrade.
-// The column is added with a constant default, so SQLite changes the
-// schema without rewriting the stored documents — filling the column
-// with an UPDATE would rewrite every document row and turn opening the
-// database into a multi-gigabyte write. A legacy row reads zero, which
-// marks its count unknown, so the store leaves it standing instead of
-// rebuilding it. Two processes opening an old store race on the same
-// statement, so a failed attempt checks the column again before it
-// reports an error. See TheoryOfRecordDocuments.
-func migrateRecordDocuments(db *sql.DB) error {
-	ok, err := hasOpCountColumn(db)
-	if err != nil || ok {
-		return err
-	}
-	_, err = db.Exec(
-		`ALTER TABLE record_documents ADD COLUMN op_count INTEGER NOT NULL DEFAULT 0`)
-	if err == nil {
-		return nil
-	}
-	// Another process may have added the column between the check and
-	// the statement: the upgrade is done when the column exists now.
-	if ok, checkErr := hasOpCountColumn(db); checkErr == nil && ok {
-		return nil
-	}
-	return err
-}
-
 // Recorder provider: opens the session tree database and returns a
 // recorder. A nil recorder is returned when the database cannot be
-// opened (unknown path, unwritable directory, unavailable driver), so
-// callers can treat a nil recorder as "recording unavailable". The
-// database is opened even when recording is disabled so the record
-// subcommand can query sessions. Opening upgrades a record_documents
-// table an earlier build created and converts every recorded session
-// whose document is missing or older than its operation stream, so the
-// document store is complete before any query reads it (see
-// TheoryOfRecordDocuments). Both run best effort: a database that
-// refuses the upgrade still serves queries and operation recording. See
+// opened or upgraded, so callers can treat a nil recorder as "recording
+// unavailable". The database is opened even when recording is disabled
+// so the record subcommand can query sessions. Opening converts any
+// legacy record document rows into record_trees and rebuilds missing or
+// stale current trees before any query reads them. A conversion failure
+// closes the database and returns nil; the legacy rows remain untouched
+// so a later open can retry. See TheoryOfRecordTrees and
 // TheoryOfInteractionRecording.
 func (Module) Recorder(
 	dbPath DBPath,
@@ -321,13 +255,15 @@ func (Module) Recorder(
 		db.Close()
 		return nil
 	}
-	_ = migrateRecordDocuments(db)
 	recorder := &Recorder{
 		db:          db,
 		enabled:     bool(flagEnabled),
 		commandLine: strings.Join(os.Args, " "),
 	}
-	ensureRecordDocuments(recorder)
+	if err := migrateRecordTrees(recorder); err != nil {
+		db.Close()
+		return nil
+	}
 	return recorder
 }
 
@@ -381,9 +317,9 @@ func (r *Recorder) EndSession(err error) {
 			`UPDATE sessions SET end_time = ?, status = ?, error = ? WHERE id = ?`,
 			time.Now().Format(time.RFC3339Nano), status, errMsg, r.sessionID,
 		)
-		// Materialize the record's document so the query reads it without
-		// replaying the operation stream. See TheoryOfRecordDocuments.
-		_ = writeRecordDocument(r, r.sessionID)
+		// Materialize the record's current tree so SQL queries read it
+		// without replaying the operation stream. See TheoryOfRecordTrees.
+		_ = writeRecordTree(r, r.sessionID)
 	}
 	r.pending = false
 	r.started = false
@@ -475,7 +411,7 @@ func (r *Recorder) stopOnFailure(err error) {
 			`UPDATE sessions SET end_time = ?, status = ?, error = ? WHERE id = ?`,
 			time.Now().Format(time.RFC3339Nano), "error", err.Error(), r.sessionID,
 		)
-		_ = writeRecordDocument(r, r.sessionID)
+		_ = writeRecordTree(r, r.sessionID)
 	}
 	r.sessionID = 0
 }

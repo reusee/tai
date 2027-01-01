@@ -1,144 +1,114 @@
 package records
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/reusee/tai/tree"
 )
 
-// TheoryOfRecordQuery documents the xpath query model over the recorded
-// sessions. See TheoryOfRecordDocuments for the document and
-// TheoryOfRecordXPath for the evaluator.
+// TheoryOfRecordQuery documents the SQL query model over the recorded
+// sessions. See TheoryOfRecordTrees for the stored tree shape.
 const TheoryOfRecordQuery = `
 Record query theory:
-- A query is one XPath expression over the recorded sessions: the
-  conceptual XML document whose <records> root holds one <record> element
-  per recorded session and whose <node> elements nest each session's tree
-  (see TheoryOfRecordDocuments). XPath replaces the structured filters:
-  session selection, keyword matching, and type, author, and name
-  selection are predicates of the expression.
-- The query is answered from the record_documents store alone; it never
-  replays an operation stream. Records converted from the operation stream
-  when the database opened and records materialized when a session closed
-  share one document, so the query cannot tell the two apart.
-- The query sees the window the load budget allows: the stored records
-  most recent first while the budget holds, where a record that does not
-  fit is left out without ending the load, so the memory bound holds and
-  the sessions older than an oversized one stay reachable. A result
-  carries the count of the sessions the budget left out, so the model
-  knows the limit of what it has read. Queries run one at a time: several
-  query blocks in one response cost the memory of one document, not one
-  per block. A query that names a session by its id reaches it: the load
-  takes that session regardless of the budget, so a specific session
-  stays reachable however deep the store grows.
-- A node-set result carries one match per selected node in document order —
-  most recent session first — with the session metadata of the record that
-  holds it; a scalar result (string, number, boolean) carries its value
-  instead.
-- The query-record block delivers the same query inside a generation: the
-  block body is the expression, the header carries no query parameter.
-  QueryRecordBlockPrompt lists the document shape and the XPath subset the
-  parser accepts; the prompt and the parser are maintained together.
+- SQL is the only query interface. One read-only SQLite SELECT, or a WITH
+  clause ending in SELECT, reads the sessions, tree_ops, and record_trees
+  tables. Session metadata comes from sessions; the operation history stays
+  in tree_ops; the current tree is the JSONB value in record_trees.
+- A recursive CTE with json_each walks descendant nodes, and json_extract
+  reads one node's fields. Queries join record_trees.record_id to
+  sessions.id for session metadata and order by sessions.id DESC for the
+  newest session first.
+- The result is generic: column names plus rows of text values. SQL NULL
+  renders as an empty string, byte slices as strings, and time values as
+  RFC3339Nano. The SQL LIMIT clause and the result renderer bound the
+  context cost; no document window or operation replay is involved.
+- Each query uses a dedicated connection with query_only enabled and
+  rejects multiple statements, so a query cannot write through a pragma or
+  a second statement.
 `
 
 // QueryRecordBlockPrompt teaches the query-record block kind: the block
-// body is one xpath expression over the records document, the results
-// arrive in the next round, and the summary-first stop discipline every
-// stop-and-wait kind follows. See TheoryOfRecordQuery and
-// blocks.TheoryOfSummaryBlocks.
+// body is one SQLite SELECT statement; the schema, the JSON shape, and the
+// common field values are stated, and the results arrive in the next
+// round. See TheoryOfRecordQuery and blocks.TheoryOfSummaryBlocks.
 const QueryRecordBlockPrompt = `
 Query-Record Block Kind:
 
-Use the "query-record" kind to query the recorded interaction sessions. The block body is one XPath expression; the opening header carries no query parameter. The expression is evaluated over the records document: the root element <records> holds one <record> element per recorded session, most recent first, and every node of a session is a nested <node> element.
+Use the "query-record" kind to query the recorded interaction sessions with SQLite. The block body is one SELECT statement, or a WITH clause ending in SELECT. The opening header carries no query parameter. The statement runs read-only on the session database.
 
-**The records document:**
-- <records> is the root. Its children are the <record> elements, most recent session first.
-- A <record> carries the session's metadata as attributes: id, command, command_line, start, end, status, error; an empty attribute is omitted. Its children are the session tree's top-level nodes.
-- A <node> is one session-tree node, nested under its parent node. It carries name, type, author, and time attributes; its text is the node's content, and its child nodes are nested inside it.
-- A session the expression names by its id joins the document even when the load budget window leaves it out, so a specific session stays reachable however deep the store grows.
+**Database schema:**
+- sessions(id, command, command_line, start_time, end_time, status, error): one row per recorded session.
+- tree_ops(id, session_id, seq, time, kind, parent, name, type, author, content): the ordered operation history.
+- record_trees(record_id, op_count, tree_json JSONB): the current session tree. Join record_trees.record_id = sessions.id for session metadata. Order by sessions.id DESC for the newest session first.
 
-**XPath subset:**
-- Location paths: step/step, /records/record, //node (descendant-or-self), ., .., @attr, @*.
-- Axes: child:: (default), attribute:: (@), descendant::, descendant-or-self:: (//), self::, parent:: (..), ancestor::, ancestor-or-self::, following-sibling::, preceding-sibling::.
-- Node tests: a name, *, text(), node().
-- Predicates: [expr], several per step.
-- Operators: = != < <= > >=, and, or, | (union; both operands must be node-sets).
-- Functions: last(), position(), count(nodes), contains(s, sub), starts-with(s, prefix), ends-with(s, suffix), string-length(s?), normalize-space(s?), string(x?), number(x?), boolean(x), not(x), true(), false(), name(nodes?), local-name(nodes?), concat(a, b, ...), lower-case(s), upper-case(s).
-- A predicate keeps a node when its value is true, or when its value is a number equal to the node's position: [1] keeps the first node of the axis result.
+**tree_json shape:**
+- The root value is {"root": node}.
+- Every node is an object with string fields name, type, author, time, content and an array field children. children is always present and may be empty.
+- Example node: {"name":"summary-1","type":"block::summary","author":"model","time":"2026-01-01T00:00:00Z","content":"- done","children":[]}.
 
-**Examples:**
-- //record[@status='error'] - the sessions that failed.
-- //record[1]//node[@type='block::summary'] - the summary nodes of the most recent session.
-- //record[@id='12']//node[@type='message::user'] - the user input nodes of one session by id.
-- //node[contains(lower-case(.), 'widget')] - every node whose text mentions widget.
-- //node[@author='user' and @type='message::user']/text() - the text of the user input nodes.
-- count(//record) - the number of recorded sessions in the document.
+**Common values:**
+- author: user, model, program.
+- type: message::user, message::model, message::thoughts, message::system; block::<kind> for one recorded block, such as block::summary, block::change, block::ingest, block::go-test; structure::run, structure::loop, structure::attempt, structure::loop-note; event::<name> for one recorded event, such as event::usage, event::run-error; error::error; decision::task.
+- tree_ops.kind: write, modify, delete.
+
+**SQL examples:**
+- List the newest sessions:
+  SELECT id, command, start_time, status FROM sessions ORDER BY id DESC LIMIT 20;
+- Read root names and operation counts:
+  SELECT s.id, s.command, t.op_count, json_extract(t.tree_json, '$.root.name') AS root_name
+  FROM record_trees t JOIN sessions s ON s.id = t.record_id
+  ORDER BY s.id DESC LIMIT 20;
+- Walk every descendant node and select summary nodes:
+  WITH RECURSIVE walk(record_id, node) AS (
+      SELECT record_id, json_extract(tree_json, '$.root') FROM record_trees
+      UNION ALL
+      SELECT w.record_id, child.value
+      FROM walk w, json_each(w.node, '$.children') AS child
+  )
+  SELECT w.record_id, s.command,
+         json_extract(w.node, '$.name') AS name,
+         json_extract(w.node, '$.type') AS type,
+         json_extract(w.node, '$.content') AS content
+  FROM walk w JOIN sessions s ON s.id = w.record_id
+  WHERE json_extract(w.node, '$.type') = 'block::summary'
+  ORDER BY w.record_id DESC
+  LIMIT 50;
+- Count records:
+  SELECT COUNT(*) FROM record_trees;
 
 **Rules:**
-- The query reads the records document. Use it to learn what earlier sessions did — the errors they hit, the summaries they wrote, the changes they applied — and to read one session's details by its record id.
-- The document holds the most recent sessions that fit the query load budget; a session whose record alone exceeds the budget stays out, and the load goes on to older sessions that fit. Naming a session by its id overrides the window: that session joins the document even when the budget would leave it out. When sessions were left out, the result header names the count, and the query matches only what the document holds.
-- The block body is the xpath expression. An empty body or an invalid expression is fed back as an error in the next round.
+- Use json_extract(node, '$.field') for one field and json_each(node, '$.children') for child nodes. Use LIMIT to bound broad results.
+- The body must contain one statement. An optional trailing semicolon is allowed; semicolons inside quoted strings are allowed. Write statements and multiple statements are rejected.
+- SQL NULL is rendered as an empty string. Other values are rendered as text.
 - Query results are NOT available in the current response: they arrive as user content at the start of the NEXT round.
 - Do NOT emit change blocks whose content depends on the query result: the results have not arrived yet.
 - After the last query-record block's closing line, emit the summary block IMMEDIATELY, then end the response and wait for the results.
-- Never end a response on a query-record block, and never stop at its closing line: stopping there omits the mandatory summary block, the response is treated as incomplete, and it is discarded and retried — its blocks are discarded, so the query never runs unless it is re-emitted with the summary.
-- The query-record block is NOT a completion signal. MUST still emit a summary block in the same round, after the query-record block. Every round must end with a summary block.
+- Never end a response on a query-record block. The query-record block is NOT a completion signal. MUST still emit a summary block in the same round, after the query-record block. Every round must end with a summary block.
 `
 
-// QueryRecord answers one xpath query over the recorded sessions, most
-// recent session first. The recorder is bound from the dscope scope, so
-// callers pass only the query. See TheoryOfRecordQuery.
+// QueryRecord answers one SQLite SELECT query over the recorded sessions.
+// The recorder is bound from the dscope scope, so callers pass only the
+// query. See TheoryOfRecordQuery.
 type QueryRecord func(query RecordQuery) (*RecordQueryResult, error)
 
-// RecordQuery selects nodes of the records document with one XPath
-// expression. See TheoryOfRecordQuery.
+// RecordQuery selects rows with one SQLite SELECT statement. See
+// TheoryOfRecordQuery.
 type RecordQuery struct {
-	// XPath is the expression evaluated over the records document.
-	XPath string
+	SQL string
 }
 
-// RecordQueryMatch is one document node the query selected: the record
-// that holds it, the node's document role, and the values the role
-// carries. See TheoryOfRecordQuery.
-type RecordQueryMatch struct {
-	SessionID int64
-	Command   string
-	StartTime string
-	Status    string
-	// Kind is the match's document role: "document" for the document node,
-	// "record" for a record element, "node" for a session-tree node
-	// element, "text" for a text node, "attribute" for an attribute node,
-	// and "element" for any other element.
-	Kind    string
-	Name    string
-	Type    tree.Type
-	Author  tree.Author
-	Time    time.Time
-	Content string
-}
-
-// RecordQueryResult is one query's outcome: the matched nodes in document
-// order, or the value of a scalar expression. See TheoryOfRecordQuery.
+// RecordQueryResult is one query's outcome: column names and rows of text
+// values. See TheoryOfRecordQuery.
 type RecordQueryResult struct {
 	Query   RecordQuery
-	Matches []RecordQueryMatch
-	// IsValue reports that the expression yielded a string, number, or
-	// boolean rather than a node-set; Value carries it.
-	IsValue bool
-	Value   string
-	// OmittedSessions counts the recorded sessions the query load budget
-	// kept out of the document, so the result states the limit of what the
-	// query read. See TheoryOfRecordDocuments.
-	OmittedSessions int
+	Columns []string
+	Rows    [][]string
 }
 
 // ParseRecordQuery interprets one query-record block: the block body is
-// the xpath expression, and the header carries no query parameter — the
+// the SQL statement, and the header carries no query parameter — the
 // session-tree parameter parent is ignored because the pipeline owns it.
 // An empty body or an unknown parameter is an error that states the
 // block's shape, so a model can correct the block in the next round.
@@ -154,15 +124,81 @@ func ParseRecordQuery(attrs map[string]string, body string) (RecordQuery, error)
 			continue
 		}
 		return RecordQuery{}, fmt.Errorf(
-			"unknown parameter %q; the query-record block takes one xpath expression as its body and no query parameter",
+			"unknown parameter %q; the query-record block takes one SQL statement as its body and no query parameter",
 			key,
 		)
 	}
-	xpath := strings.TrimSpace(body)
-	if xpath == "" {
-		return RecordQuery{}, fmt.Errorf("the query-record block body must hold one xpath expression")
+	sqlText := strings.TrimSpace(body)
+	if sqlText == "" {
+		return RecordQuery{}, fmt.Errorf("the query-record block body must hold one SQL SELECT statement")
 	}
-	return RecordQuery{XPath: xpath}, nil
+	return RecordQuery{SQL: sqlText}, nil
+}
+
+// selectStatement validates the one-statement SELECT/WITH shape before the
+// query runs. A trailing semicolon is removed; any other separator outside
+// a quoted string is rejected. See TheoryOfRecordQuery.
+func selectStatement(text string) (string, error) {
+	stmt := strings.TrimSpace(text)
+	if stmt == "" {
+		return "", fmt.Errorf("empty SQL statement")
+	}
+	if strings.HasSuffix(stmt, ";") {
+		stmt = strings.TrimSpace(strings.TrimSuffix(stmt, ";"))
+	}
+	fields := strings.Fields(stmt)
+	if len(fields) == 0 || (strings.ToUpper(fields[0]) != "SELECT" && strings.ToUpper(fields[0]) != "WITH") {
+		return "", fmt.Errorf("the query-record body must be one SELECT or WITH ... SELECT statement")
+	}
+	if hasStatementSeparator(stmt) {
+		return "", fmt.Errorf("the query-record body must contain one SQL statement")
+	}
+	return stmt, nil
+}
+
+// hasStatementSeparator reports whether text contains a semicolon outside
+// single-quoted strings, double-quoted identifiers, or backtick-quoted
+// identifiers. See selectStatement.
+func hasStatementSeparator(text string) bool {
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 {
+			if c == quote {
+				if i+1 < len(text) && text[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			continue
+		}
+		if c == ';' {
+			return true
+		}
+	}
+	return false
+}
+
+// sqlValueString converts one SQLite value to the text used in a result
+// row. See TheoryOfRecordQuery.
+func sqlValueString(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case []byte:
+		return string(v)
+	case time.Time:
+		return v.Format(time.RFC3339Nano)
+	case string:
+		return v
+	default:
+		return fmt.Sprint(v)
+	}
 }
 
 // queryRecord is the package-level implementation behind the QueryRecord
@@ -172,105 +208,55 @@ func queryRecord(recorder *Recorder, query RecordQuery) (*RecordQueryResult, err
 	if recorder == nil || recorder.db == nil {
 		return nil, fmt.Errorf("session database not available")
 	}
-	expr, err := parseXPath(query.XPath)
-	if err != nil {
-		return nil, fmt.Errorf("invalid xpath: %v", err)
-	}
-	// One document at a time: a response that emits several query-record
-	// blocks prefetches them all, and without the lock every block would
-	// materialize its own records document at the same moment. The lock
-	// covers the evaluation too: the document stays live while its query
-	// evaluates, so a load that starts beside a running evaluation costs
-	// the memory of two documents. See TheoryOfRecordQuery.
-	recorder.queryMu.Lock()
-	defer recorder.queryMu.Unlock()
-	doc, omitted, err := loadRecordsDocument(recorder, xpNamedRecordIDs(expr))
+	stmt, err := selectStatement(query.SQL)
 	if err != nil {
 		return nil, err
 	}
-	// The string-building budget is shared by every node of the document
-	// this query evaluates: a predicate that materializes the subtree text
-	// of every candidate node would otherwise build one copy per node and
-	// exhaust the process's memory. See TheoryOfRecordXPath.
-	budget := &stringBudget{limit: xpathStringBudget}
-	doc.setBudget(budget)
-	value, err := evalXPath(expr, &xpEvalContext{node: doc, position: 1, size: 1, doc: doc, budget: budget})
+	ctx := context.Background()
+	conn, err := recorder.db.Conn(ctx)
 	if err != nil {
-		if errors.Is(err, errXPathBudgetExceeded) {
+		return nil, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA query_only = ON`); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, `PRAGMA query_only = OFF`)
+	}()
+	rows, err := conn.QueryContext(ctx, stmt)
+	if err != nil {
+		return nil, fmt.Errorf("SQL query failed: %w", err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	result := &RecordQueryResult{Query: query, Columns: columns}
+	values := make([]any, len(columns))
+	dest := make([]any, len(columns))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("invalid xpath: %v", err)
+		row := make([]string, len(columns))
+		for i, value := range values {
+			row[i] = sqlValueString(value)
+		}
+		result.Rows = append(result.Rows, row)
 	}
-	result := &RecordQueryResult{Query: query, OmittedSessions: omitted}
-	if value.kind != xpKindNodeSet {
-		result.IsValue = true
-		result.Value = value.toString()
-		return result, nil
-	}
-	for _, n := range value.nodes {
-		result.Matches = append(result.Matches, recordQueryMatchOf(n))
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
-// recordQueryMatchOf maps one selected document node to the query's match
-// view of it: the record metadata of the record that holds it and the
-// values its document role carries. A node element's content is its own
-// text, not the text of the nodes nested inside it, so a match reads like
-// the node the session wrote. See TheoryOfRecordQuery.
-func recordQueryMatchOf(n *xmlNode) RecordQueryMatch {
-	var match RecordQueryMatch
-	for p := n; p != nil; p = p.parent {
-		if p.kind != xmlElement || p.name != "record" {
-			continue
-		}
-		match.SessionID, _ = strconv.ParseInt(p.attr("id"), 10, 64)
-		match.Command = p.attr("command")
-		match.StartTime = p.attr("start")
-		match.Status = p.attr("status")
-		break
-	}
-	switch n.kind {
-	case xmlDocument:
-		match.Kind = "document"
-	case xmlText:
-		match.Kind = "text"
-		match.Content = n.text
-	case xmlAttribute:
-		match.Kind = "attribute"
-		match.Name = n.name
-		match.Content = n.text
-	case xmlElement:
-		match.Name = n.name
-		switch n.name {
-		case "record":
-			match.Kind = "record"
-		case "node":
-			match.Kind = "node"
-			match.Name = n.attr("name")
-			match.Type = tree.Type(n.attr("type"))
-			match.Author = tree.Author(n.attr("author"))
-			if t := n.attr("time"); t != "" {
-				if parsed, err := time.Parse(time.RFC3339Nano, t); err == nil {
-					match.Time = parsed
-				}
-			}
-			var b strings.Builder
-			for _, c := range n.children {
-				if c.kind == xmlText {
-					b.WriteString(c.text)
-				}
-			}
-			match.Content = b.String()
-		default:
-			match.Kind = "element"
-		}
-	}
-	return match
-}
-
-// QueryRecord provider: the query answers from the record documents the
-// recorder's database holds. See TheoryOfRecordQuery.
+// QueryRecord provider: the query answers from the recorder's SQLite
+// database. See TheoryOfRecordQuery.
 func (Module) QueryRecord(recorder *Recorder) QueryRecord {
 	return func(query RecordQuery) (*RecordQueryResult, error) {
 		return queryRecord(recorder, query)
