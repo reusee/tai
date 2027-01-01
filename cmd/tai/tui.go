@@ -365,6 +365,9 @@ recording after the quit is best-effort.
   cancellation, so waiting would hang the exit. The terminal is restored
   immediately; partial output and the session-end record already written
   remain recorded.
+- After a confirmed quit, runWithTUI also skips waiting for the stderr
+  copy. An exit without a confirmed quit still drains the copy before
+  closing the pipe.
 - When the cancelled run reaches the loop's failed-attempt path, the
   attempt's already-received output becomes a model node and a thoughts
   node under the attempt, so the record carries the partial output the
@@ -696,6 +699,18 @@ type runCancellation struct {
 	// registration cancels its run at once, so work that began before
 	// the quit never runs on after it. See TheoryOfTUIExit.
 	cancelled bool
+	// quitConfirmed records a confirmed quit even when it cancelled an
+	// in-flight run. The outer cleanup uses it to avoid waiting for the
+	// stderr copy after the session has ended. See TheoryOfTUIExit.
+	quitConfirmed bool
+}
+
+// quitRequested reports whether the user confirmed the quit, including a
+// quit that cancelled an in-flight run. See TheoryOfTUIExit.
+func (c *runCancellation) quitRequested() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.quitConfirmed
 }
 
 // set records the cancel function of the run that just started, or clears
@@ -718,10 +733,12 @@ func (c *runCancellation) set(cancel context.CancelFunc) {
 // the quit, so the next run — started during scope resolution or context
 // assembly after the quit — is cancelled at once instead of running on.
 // A quit that stops an in-flight run does not latch: the run it stopped is
-// the one the user ended. See TheoryOfTUIExit.
+// the one the user ended. It also records the confirmed quit for the outer
+// cleanup path. See TheoryOfTUIExit.
 func (c *runCancellation) cancelRun() {
 	c.mu.Lock()
 	cancel := c.cancel
+	c.quitConfirmed = true
 	if cancel == nil {
 		c.cancelled = true
 	}
@@ -2086,10 +2103,18 @@ func forkTUIDisplay(scope dscope.Scope, tui *TUI) dscope.Scope {
 	})
 }
 
-// runWithTUI runs the app in the terminal UI. The scope must already
-// carry the app's definitions (app.Scope): a scope is layered exactly
-// once per run, so the caller layers them before the display decision.
-// See TheoryOfDisplayMode and TheoryOfTUIDisplayFork.
+// waitForStderrDone drains the stderr copy when the session ends without
+// a confirmed quit. A confirmed quit must not wait for the copy: the
+// generation goroutine may still be processing blocks, and the exit the
+// user confirmed must not depend on that work finishing.
+// See TheoryOfTUIExit.
+func waitForStderrDone(stderrDone <-chan struct{}, quit bool) {
+	if quit {
+		return
+	}
+	<-stderrDone
+}
+
 func runWithTUI(app apps.App, scope dscope.Scope) {
 	// The display colors come from the resolved tui config section:
 	// apply re-derives the package-level style values before the
@@ -2173,7 +2198,7 @@ func runWithTUI(app apps.App, scope dscope.Scope) {
 	})
 	os.Stdout, os.Stderr = oldOut, oldErr
 	_ = pw.Close()
-	<-stderrDone
+	waitForStderrDone(stderrDone, tuiRunCancel.quitRequested())
 	_ = pr.Close()
 	_ = devNull.Close()
 	if runErr != nil {

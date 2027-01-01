@@ -89,6 +89,22 @@ func TestForkTUIDisplayCancelsRunOnQuit(t *testing.T) {
 	}
 }
 
+func TestWaitForStderrDoneSkipsConfirmedQuit(t *testing.T) {
+	defer func() { tuiRunCancel = runCancellation{} }()
+	tuiRunCancel.cancelRun()
+	done := make(chan struct{})
+	returned := make(chan struct{})
+	go func() {
+		waitForStderrDone(done, tuiRunCancel.quitRequested())
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("waited for stderr after a confirmed quit")
+	}
+}
+
 // TestRunCancellationLatchesQuitBeforeRegistration pins the quit latch: a
 // quit confirmed before a run registers its cancel function — during scope
 // resolution or context assembly — still stops that run, so the quit is
